@@ -3,6 +3,7 @@ import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
 import { api, money } from '../api.js';
 import { useCart } from '../cart.jsx';
 import { useAuth } from '../auth.jsx';
+import PromoBox from '../components/PromoBox.jsx';
 
 export default function Cart() {
   const cart = useCart();
@@ -14,6 +15,15 @@ export default function Cart() {
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const auth = useAuth();
+  const [promo, setPromo] = useState(null);
+  const [promoErr, setPromoErr] = useState('');
+  const checkPromo = (code) => api.promoCheck({ code, scope: 'shop', subtotal: cart.total, phone: f.phone })
+    .then((p) => { setPromo(p); setPromoErr(''); return p; })
+    .catch((e) => { setPromo(null); setPromoErr(e.message); });
+  // Giỏ đổi thì tính lại mã (đơn tối thiểu, % giảm)
+  useEffect(() => { if (promo) checkPromo(promo.code); }, [cart.total]);
+  const discount = promo?.discount || 0;
+  const grand = Math.max(0, cart.total - discount);
   // Điền sẵn từ địa chỉ mặc định / tài khoản Zalo (chỉ điền ô còn trống)
   const fill = (a) => setF((x) => ({ ...x, name: a.name || x.name, phone: a.phone || x.phone, address: a.address || x.address }));
   useEffect(() => {
@@ -33,7 +43,7 @@ export default function Cart() {
       if (!auth.loggedIn) await auth.login().catch((e) => { if (e.status !== 503) throw e; });
       await api.order({
         customer: { name: f.name, phone: f.phone, address: f.address },
-        delivery, payment, note: f.note,
+        delivery, payment, note: f.note, promo: promo?.code,
         items: cart.items.map((i) => ({ variationId: i.variationId, name: `${i.name} ${i.attrsText}`, quantity: i.quantity, racket: i.racket, print: i.print })),
       });
       cart.clear();
@@ -101,12 +111,14 @@ export default function Cart() {
             <button className={`opt ${payment === 'cod' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('cod')}>Tiền mặt khi nhận</button>
             <button className={`opt ${payment === 'bank' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('bank')}>Chuyển khoản</button>
           </div>
+          <PromoBox applied={promo} error={promoErr} onApply={checkPromo} onClear={() => { setPromo(null); setPromoErr(''); }} />
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tạm tính</span><span>{money(cart.total)}</span></div>
+          {discount > 0 && <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Mã {promo.code}</span><span style={{ color: 'var(--red)' }}>−{money(discount)}</span></div>}
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Phí giao hàng</span><span>{delivery === 'ship' ? 'Shop báo khi xác nhận' : 'Miễn phí'}</span></div>
         </div>
       </div>
       <div className="bar">
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}><span className="muted">Tổng tiền hàng</span><span className="price" style={{ fontSize: 19, fontWeight: 800 }}>{money(cart.total)}</span></div>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}><span className="muted">Tổng tiền hàng</span><span className="price" style={{ fontSize: 19, fontWeight: 800 }}>{money(grand)}</span></div>
         <button className="btn big" style={{ padding: '0 28px' }} disabled={busy} onClick={submit}>{busy ? 'Đang gửi…' : auth.loggedIn ? 'Đặt hàng' : 'Đăng nhập Zalo & đặt'}</button>
       </div>
     </Page>

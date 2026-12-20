@@ -15,6 +15,7 @@
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
+import { parsePromos, applyPromo, recordUse } from './promo.js';
 import { handleCourts, notifyText, morningReport } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
@@ -216,20 +217,32 @@ async function pricedProducts(env, ctx) {
 
 // ---- Cài đặt app từ Google Sheet (tab "Cài đặt app" xuất bản dạng CSV) ----
 // Cột: Mục | Tên | Giá trị | Tuỳ chọn | Ghi chú. Mục nào trống hoặc lỗi thì app dùng giá trị mặc định trong code.
-export async function appConfig(env, ctx) {
-  if (!env.CONFIG_CSV_URL) return {};
+async function configRows(env, ctx) {
+  if (!env.CONFIG_CSV_URL) return [];
   const key = new Request('https://cache.local/app-config-v1');
   const hit = await caches.default.match(key);
   let text;
   if (hit) text = await hit.text();
   else {
     const r = await fetch(env.CONFIG_CSV_URL, { redirect: 'follow' });
-    if (!r.ok) { console.error('Không đọc được Cài đặt app', r.status); return {}; }
+    if (!r.ok) { console.error('Không đọc được Cài đặt app', r.status); return []; }
     text = await r.text();
-    if (/^\s*</.test(text)) { console.error('Cài đặt app chưa xuất bản dạng CSV'); return {}; }
+    if (/^\s*</.test(text)) { console.error('Cài đặt app chưa xuất bản dạng CSV'); return []; }
     ctx.waitUntil(caches.default.put(key, new Response(text, { headers: { 'cache-control': `max-age=${env.CACHE_SECONDS || 300}` } })));
   }
-  const rows = parseCSV(text).slice(1).map((r) => r.map((c) => String(c || '').trim()));
+  return parseCSV(text).slice(1).map((r) => r.map((c) => String(c || '').trim()));
+}
+
+// Mã giảm giá đọc riêng, không nằm trong /api/config (để khách không xem được danh sách mã)
+export async function promos(env, ctx) {
+  const rows = await configRows(env, ctx);
+  return parsePromos(rows.filter((r) => plain(r[0]) === 'ma giam gia' && r[1]), plain);
+}
+
+export async function appConfig(env, ctx) {
+  if (!env.CONFIG_CSV_URL) return {};
+  const rows = await configRows(env, ctx);
+  if (!rows.length) return {};
   const by = (m) => rows.filter((r) => plain(r[0]) === plain(m) && r[1]);
   const pick = (m, name) => by(m).find((r) => plain(r[1]) === plain(name))?.[2] || undefined;
   const slug = (x) => plain(x).replace(/[^a-z0-9]+/g, '-');
@@ -355,6 +368,9 @@ async function createOrder(env, body, ctx) {
     if (v.basePrice != null && v.price < v.basePrice) item.discount_each_product = v.basePrice - v.price;
     return item;
   });
+  const subtotal = pancakeItems.reduce((a, it) => a + ((priceOf.get(String(it.variation_id))?.price || 0) * it.quantity), 0);
+  const promo = body.promo ? await applyPromo(env, await promos(env, ctx), { code: body.promo, scope: 'shop', subtotal, phone: customer.phone }) : null;
+  if (promo) notes.push(`Mã giảm giá ${promo.code}: -${promo.discount.toLocaleString('vi-VN')}đ`);
   const pickup = body.delivery === 'store';
   notes.push(pickup ? 'Nhận tại cửa hàng' : 'Giao tận nơi');
   notes.push(`Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`);
@@ -367,6 +383,7 @@ async function createOrder(env, body, ctx) {
     items: pancakeItems,
     note: notes.join('\n'),
   };
+  if (promo?.discount) order.total_discount = promo.discount;
   const source = await orderSourceId(env, ctx);
   let res;
   if (source != null) {
@@ -375,16 +392,18 @@ async function createOrder(env, body, ctx) {
   }
   if (!res) res = await pancake(env, '/orders', { method: 'POST', body: order });
   const orderId = res.data?.id ?? res.id ?? null;
-  const total = pancakeItems.reduce((a, it) => a + ((priceOf.get(String(it.variation_id))?.price || 0) * it.quantity), 0);
+  const total = subtotal - (promo?.discount || 0);
+  if (promo) ctx.waitUntil(recordUse(env, promo, customer.phone, `O${orderId ?? Date.now()}`));
   ctx.waitUntil(notifyText(env, [
     `🛒 ĐƠN MỚI TỪ ZALO MINI APP${orderId ? ` · #${orderId}` : ''}`,
     `Khách: ${customer.name} · ${customer.phone}`,
     ...items.map((it) => `• ${str(it.name, 120)} x${Math.max(1, parseInt(it.quantity, 10) || 1)}${it.racket ? ` (căng ${str(it.racket.string, 60)} ${Number(it.racket.kg).toFixed(1)}kg)` : ''}${it.print ? ' (in áo)' : ''}`),
+    promo ? `Mã ${promo.code}: -${promo.discount.toLocaleString('vi-VN')}đ` : '',
     `Tạm tính: ${total.toLocaleString('vi-VN')}đ · ${pickup ? 'Nhận tại cửa hàng' : `Giao: ${customer.address}`}`,
     `Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`,
     body.note ? `Ghi chú: ${str(body.note, 300)}` : '',
   ].filter(Boolean).join('\n')));
-  return { ok: true, orderId };
+  return { ok: true, orderId, total, discount: promo?.discount || 0 };
 }
 
 async function createBooking(env, body, ctx) {
@@ -419,7 +438,7 @@ export default {
     const url = new URL(request.url);
     const p = url.pathname;
     try {
-      let res = await handleCourts(request, env, url, { json, pancake, appConfig, allProducts, orderSourceId, plain, ctx })
+      let res = await handleCourts(request, env, url, { json, pancake, appConfig, promos, allProducts, orderSourceId, plain, ctx })
         || await handleAccount(request, env, url, { json, pancake });
       if (res) {
         // route tài khoản đã xử lý
@@ -437,6 +456,14 @@ export default {
           lines.push([v.barcode || '', x.name, v.attrs.map((a) => a.value).join(' / '), v.basePrice ?? '', x.categories.map((c) => c.name).join(', '), v.id].map(esc).join(','));
         }
         res = new Response(lines.join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+      } else if (request.method === 'POST' && p === '/api/promo/check') {
+        // Xem trước mã ở giỏ hàng; số tiền thật tính lại khi tạo đơn
+        const b = await request.json();
+        const uid = await sessionUser(env, request);
+        const phone = uid && env.DB ? (await env.DB.prepare('SELECT phone FROM users WHERE id = ?').bind(uid).first().catch(() => null))?.phone : '';
+        const r = await applyPromo(env, await promos(env, ctx), { code: b.code, scope: b.scope === 'court' ? 'court' : 'shop', subtotal: Math.max(0, parseInt(b.subtotal, 10) || 0), phone: phone || String(b.phone || '').replace(/[\s.]/g, '') });
+        if (!r) throw Object.assign(new Error('Nhập mã giảm giá'), { status: 400 });
+        res = json(r);
       } else if (request.method === 'GET' && p === '/api/config') {
         res = json(await appConfig(env, ctx), 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
       } else if (request.method === 'GET' && p === '/api/products') {

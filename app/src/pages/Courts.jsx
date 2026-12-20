@@ -1,3 +1,4 @@
+import PromoBox from '../components/PromoBox.jsx';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Page, Header, useNavigate, useSnackbar, useLocation } from 'zmp-ui';
 import { api, money } from '../api.js';
@@ -21,6 +22,7 @@ export default function Courts() {
   const [weekdays, setWeekdays] = useState([]); // cố định tháng: các thứ trong tuần (0 = CN)
   const [pay, setPay] = useState('deposit');
   const [quote, setQuote] = useState(null);
+  const [promoCode, setPromoCode] = useState('');
   const [note, setNote] = useState('');
   const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
@@ -90,9 +92,9 @@ export default function Courts() {
     if (!slots.length) return setQuote(null);
     let live = true;
     if (slots.some((x) => x.end - x.start < minM)) return setQuote(null);
-    api.courtQuote({ slots, kind, pay, weekdays }).then((q) => live && setQuote(q)).catch(() => live && setQuote(null));
+    api.courtQuote({ slots, kind, pay, weekdays, promo: promoCode || undefined }).then((q) => live && setQuote(q)).catch(() => live && setQuote(null));
     return () => { live = false; };
-  }, [JSON.stringify(slots), kind, pay, wdKey]);
+  }, [JSON.stringify(slots), kind, pay, wdKey, promoCode]);
 
   async function submit() {
     if (!slots.length) return openSnackbar({ text: 'Chọn sân và giờ', type: 'warning' });
@@ -101,7 +103,7 @@ export default function Courts() {
     setBusy(true);
     try {
       if (!auth.loggedIn) await auth.login();
-      const b = await api.courtBook({ slots, kind, pay, weekdays, note, phone, name: auth.user?.name });
+      const b = await api.courtBook({ slots, kind, pay, weekdays, note, phone, name: auth.user?.name, promo: quote?.promo?.code });
       nav(`/court-pay/${b.code}`);
     } catch (e) {
       openSnackbar({ text: e.message, type: 'error' });
@@ -193,6 +195,8 @@ export default function Courts() {
             <button className={`opt ${pay === 'deposit' ? 'on' : ''}`} onClick={() => setPay('deposit')}>Cọc {c.depositPct || 100}%{quote?.amount != null ? <><br /><span className="muted">{money(Math.min(quote.amount, Math.ceil((quote.amount * (c.depositPct || 100)) / 100 / 1000) * 1000))}</span></> : null}</button>
             <button className={`opt ${pay === 'full' ? 'on' : ''}`} onClick={() => setPay('full')}>Chuyển full{quote?.amount != null ? <><br /><span className="muted">{money(quote.amount)}</span></> : null}</button>
           </div>
+          {slots.length > 0 && <PromoBox applied={quote?.promo} error={promoCode && quote?.promoError} onApply={async (c) => setPromoCode(c)} onClear={() => setPromoCode('')} />}
+          {quote?.discount > 0 && <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tiền sân {money(quote.full)}</span><span style={{ color: 'var(--red)' }}>Giảm −{money(quote.discount)}</span></div>}
           <label className="lbl">Số điện thoại<input className="in" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="09xx xxx xxx" /></label>
           <label className="lbl">Ghi chú<input className="in" value={note} onChange={(e) => setNote(e.target.value)} placeholder="VD: cần thuê vợt, mua cầu" /></label>
         </div>

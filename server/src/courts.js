@@ -19,6 +19,7 @@
 
 import { sessionUser, getUser } from './account.js';
 import { ADMIN_HTML } from './admin-page.js';
+import { applyPromo, recordUse } from './promo.js';
 
 const HOLD_MIN = 10;
 const WEEKS = 4;
@@ -101,16 +102,18 @@ function expand(c, body) {
   return { kind, slots: out, weekdays };
 }
 
-function quote(c, kind, slots, pay) {
+function quote(c, kind, slots, pay, discount = 0) {
   let amount = 0; let peakSlots = 0; let normalSlots = 0;
   for (const x of slots) {
     const p = priceOf(c, x, kind);
     if (!p) return { amount: null, deposit: null };
     amount += p.total; peakSlots += p.peakSlots; normalSlots += p.normalSlots;
   }
+  const full = amount;
+  amount = Math.max(0, amount - discount);
   const pct = c.depositPct || 100;
   const deposit = pay === 'full' ? amount : Math.min(amount, Math.ceil((amount * pct) / 100 / 1000) * 1000);
-  return { amount, deposit, peakSlots, normalSlots };
+  return { amount, deposit, peakSlots, normalSlots, full, discount };
 }
 
 async function availability(env, dates) {
@@ -119,6 +122,14 @@ async function availability(env, dates) {
     `SELECT court, start_min, end_min FROM court_bookings WHERE date IN (${qs}) AND ${ACTIVE} ORDER BY court, start_min`,
   ).bind(...dates, holdCutoff()).all();
   return results;
+}
+
+// Mã giảm giá cho tiền sân (tính trên tổng tiền trước giảm)
+async function courtPromo(env, deps, code, c, kind, slots, phone) {
+  if (!code || !deps.promos) return null;
+  const base = quote(c, kind, slots, 'full');
+  if (base.amount == null) return null;
+  return applyPromo(env, await deps.promos(env, deps.ctx), { code, scope: 'court', subtotal: base.amount, phone, holdCutoff: holdCutoff() });
 }
 
 const bookingCode = () => `S${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
@@ -131,22 +142,26 @@ async function book(env, deps, request, body) {
   const c = cfg.court;
   const { kind, slots } = expand(c, body);
   const pay = body.pay === 'full' ? 'full' : 'deposit';
-  const q = quote(c, kind, slots, pay);
-  if (q.amount == null) throw fail('Shop chưa cập nhật giá sân, vui lòng gọi hoặc chat với shop', 409);
   const name = s(body.name, 80) || user?.name || 'Khách Zalo';
   const phone = s(body.phone, 15).replace(/[\s.]/g, '') || user?.phone || '';
   if (!/^(0|\+84)\d{9}$/.test(phone)) throw fail('Cần số điện thoại để shop liên hệ');
+  const promo = await courtPromo(env, deps, body.promo, c, kind, slots, phone);
+  const q = quote(c, kind, slots, pay, promo?.discount || 0);
+  if (q.amount == null) throw fail('Shop chưa cập nhật giá sân, vui lòng gọi hoặc chat với shop', 409);
+  // Phần giảm chia đều cho từng buổi (buổi cuối nhận phần lẻ) để doanh thu theo ngày đúng
+  const per = promo ? Math.floor(promo.discount / slots.length) : 0;
+  const share = (i) => (promo ? (i === slots.length - 1 ? promo.discount - per * (slots.length - 1) : per) : 0);
 
   const code = bookingCode();
   const now = Date.now();
   const D = db(env);
   // Mỗi buổi chèn kèm điều kiện "không trùng giờ" để 2 người bấm cùng lúc không đặt trùng
-  const stmts = slots.map((x) => D.prepare(
-    `INSERT INTO court_bookings (code, user_id, court, date, start_min, end_min, kind, pay, amount, deposit, name, phone, note, status, created_at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'pending', ?14
+  const stmts = slots.map((x, i) => D.prepare(
+    `INSERT INTO court_bookings (code, user_id, court, date, start_min, end_min, kind, pay, amount, deposit, name, phone, note, status, created_at, promo, discount)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'pending', ?14, ?16, ?17
      WHERE NOT EXISTS (SELECT 1 FROM court_bookings WHERE court = ?3 AND date = ?4 AND start_min < ?6 AND end_min > ?5
        AND (status = 'confirmed' OR (status = 'pending' AND (paid_at IS NOT NULL OR created_at > ?15))))`,
-  ).bind(code, uid, x.court, x.date, x.start, x.end, kind, pay, q.amount, q.deposit, name, phone, s(body.note, 300), now, holdCutoff()));
+  ).bind(code, uid, x.court, x.date, x.start, x.end, kind, pay, q.amount, q.deposit, name, phone, s(body.note, 300), now, holdCutoff(), promo?.code || null, share(i)));
   const res = await D.batch(stmts);
   const missed = res.map((r, i) => (r.meta?.changes ? null : slots[i])).filter(Boolean);
   if (missed.length) {
@@ -154,7 +169,8 @@ async function book(env, deps, request, body) {
     const m = missed[0];
     throw fail(`Sân ${m.court} ngày ${dm(m.date)} lúc ${hm(m.start)} vừa có người đặt, chọn giờ khác nhé`, 409);
   }
-  return { code, kind, pay, amount: q.amount, deposit: q.deposit, holdMinutes: HOLD_MIN, expiresAt: now + HOLD_MIN * 60e3, bank: cfg.bank, slots };
+  if (promo) await recordUse(env, promo, phone, code);
+  return { code, kind, pay, amount: q.amount, deposit: q.deposit, full: q.full, discount: q.discount, promo, holdMinutes: HOLD_MIN, expiresAt: now + HOLD_MIN * 60e3, bank: cfg.bank, slots };
 }
 
 async function rows(env, code, uid) {
@@ -212,6 +228,7 @@ async function notifyStaff(env, list, title) {
     esc(describe(list)),
     `Khách: ${esc(f.name)} · ${esc(f.phone)}`,
     `Tổng: ${vnd(f.amount)} · ${f.pay === 'full' ? 'chuyển full' : `cọc ${vnd(f.deposit)}`}`,
+    f.promo ? `Mã giảm giá: ${esc(f.promo)}` : '',
     f.note ? `Ghi chú: ${esc(f.note)}` : '',
     'Kiểm tra tài khoản rồi bấm Xác nhận.',
   ].filter(Boolean).join('\n');
@@ -244,7 +261,7 @@ async function pancakeOrder(env, deps, list) {
     const f = list[0];
     const order = {
       bill_full_name: f.name, bill_phone_number: f.phone, items,
-      note: [f.user_id === 'staff' ? `[ĐẶT SÂN TẠI QUẦY] ${f.code}` : `[ĐẶT SÂN ZALO MINI APP] ${f.code}`, describe(list), f.user_id === 'staff' ? `Tổng ${vnd(f.amount)}` : `Tổng ${vnd(f.amount)} · ${f.pay === 'full' ? 'chuyển full' : `cọc ${vnd(f.deposit)}`}`, f.note ? `Ghi chú: ${f.note}` : ''].filter(Boolean).join('\n'),
+      note: [f.user_id === 'staff' ? `[ĐẶT SÂN TẠI QUẦY] ${f.code}` : `[ĐẶT SÂN ZALO MINI APP] ${f.code}`, describe(list), f.user_id === 'staff' ? `Tổng ${vnd(f.amount)}` : `Tổng ${vnd(f.amount)} · ${f.pay === 'full' ? 'chuyển full' : `cọc ${vnd(f.deposit)}`}${f.promo ? ` · mã ${f.promo}` : ''}`, f.note ? `Ghi chú: ${f.note}` : ''].filter(Boolean).join('\n'),
     };
     // Giá cố định tháng khác giá lẻ: ghi tổng đúng bằng giảm giá đơn
     if (prod && items.length) {
@@ -359,7 +376,7 @@ function rowPrice(c, r) {
   if (r.user_id === 'staff-block') return 0;
   if (r.custom_price != null) return r.custom_price;
   const p = priceOf(c, { date: r.date, start: r.start_min, end: r.end_min }, r.kind);
-  return p ? p.total : 0;
+  return p ? Math.max(0, p.total - (r.discount || 0)) : 0;
 }
 
 async function adminDay(env, deps, date) {
@@ -372,7 +389,7 @@ async function adminDay(env, deps, date) {
   const items = results.filter((r) => !(r.status === 'pending' && !r.paid_at && r.created_at < cutoff)).map((r) => ({
     id: r.id, code: r.code, court: r.court, start: r.start_min, end: r.end_min, name: r.name, phone: r.phone, note: r.note,
     kind: r.kind, status: r.status, paid: !!r.paid_at, source: r.user_id.startsWith('staff') ? (r.user_id === 'staff-block' ? 'block' : 'staff') : 'app',
-    price: rowPrice(c, r), pay: r.pay, deposit: r.deposit, amount: r.amount,
+    price: rowPrice(c, r), promo: r.promo, pay: r.pay, deposit: r.deposit, amount: r.amount,
   }));
   const month = date.slice(0, 7);
   const { results: mrows } = await D.prepare(
@@ -440,7 +457,11 @@ export async function handleCourts(request, env, url, deps) {
     const body = await request.json();
     const c = (await deps.appConfig(env, deps.ctx)).court;
     const { kind, slots } = expand(c, body);
-    return json(quote(c, kind, slots, body.pay === 'full' ? 'full' : 'deposit'));
+    const uid = await sessionUser(env, request);
+    const phone = uid ? (await getUser(env, uid))?.phone : '';
+    let promo = null; let promoError;
+    try { promo = await courtPromo(env, deps, body.promo, c, kind, slots, phone); } catch (e) { if (!e.status) throw e; promoError = e.message; }
+    return json({ ...quote(c, kind, slots, body.pay === 'full' ? 'full' : 'deposit', promo?.discount || 0), promo, promoError });
   }
   if (m === 'POST' && p === '/api/courts/book') return json(await book(env, deps, request, await request.json()));
   const act = /^\/api\/courts\/(S[A-Z0-9]{5})\/(paid|cancel)$/.exec(p);

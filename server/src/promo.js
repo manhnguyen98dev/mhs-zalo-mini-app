@@ -1,0 +1,89 @@
+// Mã giảm giá. Shop khai báo trong tab "Cài đặt app" của Google Sheet, mỗi mã 1 dòng:
+//   Mục = "Mã giảm giá" · Tên = mã (VD KHAITRUONG) · Giá trị = "10%" hoặc "50000"
+//   Tuỳ chọn (cách nhau dấu ;):  hàng | sân | tất cả ; từ 300000 ; tối đa 50000 ; từ ngày 01/01/2027 ; đến 31/01/2027 ;
+//                                100 lượt ; 1 lần/khách ; tắt
+// Danh sách mã KHÔNG gửi ra /api/config; app chỉ hỏi POST /api/promo/check.
+//
+// Lượt dùng lưu ở bảng promo_uses (D1). Lịch sân hết hạn giữ chỗ / bị huỷ thì trả lại lượt.
+
+const VN = 7 * 3600e3;
+const todayVN = () => new Date(Date.now() + VN).toISOString().slice(0, 10);
+const money = (x) => { const n = parseInt(String(x || '').replace(/[^\d]/g, ''), 10); return Number.isFinite(n) ? n : null; };
+const vnd = (n) => `${Number(n).toLocaleString('vi-VN')}đ`;
+const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
+const ymd = (m) => `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+export const normCode = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 30);
+
+export function parsePromos(rows, plain) {
+  return rows.map((r) => {
+    const code = normCode(r[1]);
+    const v = String(r[2] || '').trim();
+    if (!code || !v) return null;
+    const p = { code, percent: null, amount: null, scope: 'all', min: 0, max: null, from: null, to: null, limit: null, perCustomer: null, off: false };
+    if (/%/.test(v)) p.percent = Math.min(100, parseFloat(v.replace(',', '.')) || 0);
+    else p.amount = money(v);
+    for (const raw of String(r[3] || '').split(';')) {
+      const t = plain(raw).trim();
+      let m;
+      if (!t) continue;
+      if (/^(tat|ngung|khoa)$/.test(t)) p.off = true;
+      else if (/^(hang|mua hang|don hang|san pham)$/.test(t)) p.scope = 'shop';
+      else if (/^(san|dat san|thue san)$/.test(t)) p.scope = 'court';
+      else if (/^tat ca$/.test(t)) p.scope = 'all';
+      else if ((m = /^tu ngay\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t))) p.from = ymd(m);
+      else if ((m = /^den(?: ngay)?\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t))) p.to = ymd(m);
+      else if ((m = /^(?:don )?tu\s*([\d.,]+)/.exec(t))) p.min = money(m[1]) || 0;
+      else if ((m = /^toi da\s*([\d.,]+)/.exec(t))) p.max = money(m[1]);
+      else if ((m = /^(\d+)\s*lan\s*\/?\s*(?:moi )?khach/.exec(t))) p.perCustomer = Number(m[1]);
+      else if ((m = /^(\d+)\s*luot/.exec(t))) p.limit = Number(m[1]);
+    }
+    if (!p.percent && !p.amount) return null;
+    return p;
+  }).filter(Boolean);
+}
+
+export function promoLabel(p) {
+  const what = p.percent ? `Giảm ${p.percent}%${p.max ? ` (tối đa ${vnd(p.max)})` : ''}` : `Giảm ${vnd(p.amount)}`;
+  const where = p.scope === 'shop' ? ' cho đơn hàng' : p.scope === 'court' ? ' tiền sân' : '';
+  return `${what}${where}${p.min ? `, đơn từ ${vnd(p.min)}` : ''}${p.to ? `, hạn ${p.to.split('-').reverse().join('/')}` : ''}`;
+}
+
+// Số lượt đã dùng (lịch sân chỉ tính khi còn hiệu lực)
+async function used(env, code, phone, holdCutoff) {
+  const active = `(u.ref NOT LIKE 'S%' OR EXISTS (SELECT 1 FROM court_bookings b WHERE b.code = u.ref
+      AND (b.status = 'confirmed' OR (b.status = 'pending' AND (b.paid_at IS NOT NULL OR b.created_at > ?2)))))`;
+  const all = await env.DB.prepare(`SELECT COUNT(DISTINCT u.ref) n FROM promo_uses u WHERE u.code = ?1 AND ${active}`).bind(code, holdCutoff).first();
+  const mine = phone
+    ? await env.DB.prepare(`SELECT COUNT(DISTINCT u.ref) n FROM promo_uses u WHERE u.code = ?1 AND u.phone = ?3 AND ${active}`).bind(code, holdCutoff, phone).first()
+    : { n: 0 };
+  return { all: all?.n || 0, mine: mine?.n || 0 };
+}
+
+// Trả về { code, discount, label } hoặc ném lỗi tiếng Việt
+export async function applyPromo(env, promos, { code, scope, subtotal, phone, holdCutoff }) {
+  const c = normCode(code);
+  if (!c) return null;
+  const p = promos.find((x) => x.code === c);
+  const today = todayVN();
+  if (!p || p.off) throw fail('Mã giảm giá không đúng hoặc đã ngừng');
+  if (p.scope !== 'all' && p.scope !== scope) throw fail(p.scope === 'court' ? 'Mã này chỉ dùng khi đặt sân' : 'Mã này chỉ dùng cho đơn mua hàng');
+  if (p.from && today < p.from) throw fail(`Mã dùng từ ngày ${p.from.split('-').reverse().join('/')}`);
+  if (p.to && today > p.to) throw fail('Mã giảm giá đã hết hạn');
+  if (p.min && subtotal < p.min) throw fail(`Mã áp dụng cho đơn từ ${vnd(p.min)}`);
+  if ((p.limit || p.perCustomer) && env.DB) {
+    const u = await used(env, c, phone, holdCutoff ?? Date.now() - 10 * 60e3);
+    if (p.limit && u.all >= p.limit) throw fail('Mã giảm giá đã hết lượt');
+    if (p.perCustomer && u.mine >= p.perCustomer) throw fail('Bạn đã dùng mã này rồi');
+  }
+  let discount = p.percent ? Math.floor((subtotal * p.percent) / 100 / 1000) * 1000 : p.amount;
+  if (p.max) discount = Math.min(discount, p.max);
+  discount = Math.max(0, Math.min(discount, subtotal));
+  return { code: c, discount, label: promoLabel(p) };
+}
+
+export async function recordUse(env, promo, phone, ref) {
+  if (!promo || !env.DB) return;
+  await env.DB.prepare('INSERT INTO promo_uses (code, phone, ref, amount, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(promo.code, phone || '', String(ref), promo.discount, Date.now()).run()
+    .catch((e) => console.error('Lưu lượt dùng mã lỗi', e.message));
+}
