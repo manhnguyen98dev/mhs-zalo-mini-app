@@ -22,7 +22,7 @@ export default function BottomNav() {
   const nav = useNavigate();
   const { pathname } = useLocation();
   const { count } = useCart();
-  if (pathname.startsWith('/product') || pathname === '/orders' || pathname === '/addresses') return null; // trang sản phẩm có thanh mua riêng
+  if (pathname.startsWith('/product') || pathname === '/orders' || pathname === '/addresses' || pathname.startsWith('/court') || pathname === '/my-courts') return null; // trang sản phẩm có thanh mua riêng
   return (
     <nav className="nav">
       {TABS.map((t) => (

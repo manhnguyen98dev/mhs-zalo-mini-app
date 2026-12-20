@@ -39,6 +39,13 @@ export const api = {
   saveAddress: (a) => req('/api/me/addresses', { method: 'POST', body: JSON.stringify(a) }),
   deleteAddress: (id) => req(`/api/me/addresses/${id}`, { method: 'DELETE' }),
   myOrders: (page = 1) => req(`/api/me/orders?page=${page}`),
+  // Đặt sân
+  courts: (date) => req(`/api/courts?date=${date}`),
+  courtQuote: (body) => req('/api/courts/quote', { method: 'POST', body: JSON.stringify(body) }),
+  courtBook: (body) => req('/api/courts/book', { method: 'POST', body: JSON.stringify(body) }),
+  courtPaid: (code) => req(`/api/courts/${code}/paid`, { method: 'POST', body: '{}' }),
+  courtCancel: (code) => req(`/api/courts/${code}/cancel`, { method: 'POST', body: '{}' }),
+  myCourts: () => req('/api/me/courts'),
 };
 
 export const money = (n) => (n == null ? 'Liên hệ' : `${Number(n).toLocaleString('vi-VN')}đ`);

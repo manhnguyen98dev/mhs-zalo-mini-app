@@ -51,6 +51,14 @@ export default function Home() {
           </div>
         </div>
 
+        <button className="hero" style={{ background: 'var(--red)', flexDirection: 'row', alignItems: 'center', padding: 16 }} onClick={() => nav('/courts')}>
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
+            <span style={{ fontWeight: 800, fontSize: 15 }}>Đặt sân cầu lông</span>
+            <span style={{ fontSize: 12, fontWeight: 500 }}>Xem giờ trống 2 sân, giữ chỗ ngay trên app</span>
+          </span>
+          <span style={{ fontSize: 22, fontWeight: 700 }} aria-hidden="true">›</span>
+        </button>
+
         <button className="hero" style={{ background: 'var(--yellow)', color: 'var(--ink)', flexDirection: 'row', alignItems: 'center', padding: 16 }} onClick={() => nav('/category?kind=shirt&label=' + encodeURIComponent(shirtBanner.title))}>
           <span style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
             <span style={{ fontWeight: 800, fontSize: 15 }}>{shirtBanner.title}</span>

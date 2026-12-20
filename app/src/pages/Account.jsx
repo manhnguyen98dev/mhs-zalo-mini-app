@@ -62,6 +62,7 @@ export default function Account() {
         <div className="box" style={{ gap: 0, paddingTop: 2, paddingBottom: 2 }}>
           <Row title="Đơn hàng của tôi" sub="Theo dõi đơn, mua lại nhanh" onClick={() => nav('/orders')} />
           <Row title="Địa chỉ nhận hàng" sub={defaultAddress ? defaultAddress.address : 'Chưa có địa chỉ'} onClick={() => nav('/addresses')} />
+          <Row title="Lịch sân của tôi" sub="Đặt sân cầu lông, xem lịch đã đặt" onClick={() => nav('/my-courts')} />
           <Row title="Đặt lịch căng vợt / thay đế" onClick={() => nav('/booking', { animate: false })} />
           <Row title="Chat với shop" onClick={chat} />
         </div>

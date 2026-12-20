@@ -8,12 +8,14 @@
 //   POST /api/orders     { customer, delivery, payment, items[], note }
 //   POST /api/bookings   { service, racket?, shoe?, time, date, customer }
 //   Tài khoản khách (/api/auth/*, /api/me*): xem src/account.js
+//   Đặt sân (/api/courts*, /api/me/courts, /api/telegram/*): xem src/courts.js
 //
 // LƯU Ý: tên trường trong dữ liệu Pancake (retail_price, remain_quantity, fields...) viết theo
 // cấu trúc phổ biến của Pancake POS. Kiểm tra bằng GET /api/debug/variations (chỉ bật khi DEBUG=1)
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
+import { handleCourts } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
@@ -27,7 +29,7 @@ async function getKey(env) {
   return typeof b === 'string' ? b : await b.get(); // Secrets Store binding dùng .get()
 }
 
-async function pancake(env, path, { method = 'GET', query = {}, body } = {}) {
+export async function pancake(env, path, { method = 'GET', query = {}, body } = {}) {
   const key = await getKey(env);
   const url = new URL(`${env.PANCAKE_BASE}/shops/${env.SHOP_ID}${path}`);
   url.searchParams.set('api_key', key);
@@ -136,7 +138,7 @@ async function allVariations(env, query) {
 }
 
 // Toàn bộ sản phẩm, cache chung một chỗ để tìm kiếm / lọc danh mục làm ở server
-async function allProducts(env, ctx) {
+export async function allProducts(env, ctx) {
   const key = new Request('https://cache.local/all-products-v3');
   const hit = await caches.default.match(key);
   if (hit) return hit.json();
@@ -214,7 +216,7 @@ async function pricedProducts(env, ctx) {
 
 // ---- Cài đặt app từ Google Sheet (tab "Cài đặt app" xuất bản dạng CSV) ----
 // Cột: Mục | Tên | Giá trị | Tuỳ chọn | Ghi chú. Mục nào trống hoặc lỗi thì app dùng giá trị mặc định trong code.
-async function appConfig(env, ctx) {
+export async function appConfig(env, ctx) {
   if (!env.CONFIG_CSV_URL) return {};
   const key = new Request('https://cache.local/app-config-v1');
   const hit = await caches.default.match(key);
@@ -265,6 +267,24 @@ async function appConfig(env, ctx) {
   if (tpls.length) cfg.printTemplates = tpls;
   const times = by('Giờ lấy').map((r) => r[1]);
   if (times.length) cfg.pickupTimes = times;
+
+  // Đặt sân (giá hiện công khai trong app) + tài khoản nhận cọc
+  const n = (name) => num(String(pick('Sân', name) || '').replace(/[.,\s]/g, ''));
+  const peak = String(pick('Sân', 'Giờ cao điểm') || '17-21').match(/(\d{1,2})\D+(\d{1,2})/);
+  cfg.court = {
+    count: n('Số sân') || 2,
+    open: n('Giờ mở cửa') ?? 5,
+    close: n('Giờ đóng cửa') || 22,
+    step: n('Bước đặt (phút)') || 30,
+    priceWeekday: n('Giá ngày thường (đ/giờ)') || null,
+    pricePeak: n('Giá cao điểm & cuối tuần (đ/giờ)') || null,
+    priceMonthly: n('Giá cố định tháng (đ/giờ)') || null,
+    peakFrom: peak ? Number(peak[1]) : 17,
+    peakTo: peak ? Number(peak[2]) : 21,
+    depositPct: n('Cọc tối thiểu (%)') || null,
+    cancelHours: n('Huỷ trước (giờ)') ?? 4,
+  };
+  cfg.bank = { name: pick('Ngân hàng', 'Tên ngân hàng'), account: (pick('Ngân hàng', 'Số tài khoản') || '').replace(/\s/g, '') || undefined, owner: pick('Ngân hàng', 'Chủ tài khoản') };
   return cfg;
 }
 
@@ -297,7 +317,7 @@ function printNote(p) {
 }
 
 // Nguồn đơn "Zalo Mini App" trên Pancake: tìm id theo tên (ORDER_SOURCE_NAME), cache 1 giờ. Không thấy thì bỏ qua.
-async function orderSourceId(env, ctx) {
+export async function orderSourceId(env, ctx) {
   const name = plain(env.ORDER_SOURCE_NAME || 'Zalo Mini App');
   const key = new Request('https://cache.local/order-source-v1');
   const hit = await caches.default.match(key);
@@ -382,7 +402,8 @@ export default {
     const url = new URL(request.url);
     const p = url.pathname;
     try {
-      let res = await handleAccount(request, env, url, { json, pancake });
+      let res = await handleCourts(request, env, url, { json, pancake, appConfig, allProducts, orderSourceId, plain, ctx })
+        || await handleAccount(request, env, url, { json, pancake });
       if (res) {
         // route tài khoản đã xử lý
       } else if (request.method === 'GET' && p === '/api/categories') {

@@ -1,0 +1,349 @@
+// Đặt sân cầu lông (giai đoạn 2).
+//
+//   GET  /api/courts?date=YYYY-MM-DD            -> { date, court, bank, courts: [{ court, busy: [[start,end]] }] }
+//   POST /api/courts/quote  { slots, kind }      -> giá tạm tính (không cần đăng nhập)
+//   POST /api/courts/book   { slots, kind, pay, note }  (cần đăng nhập Zalo)
+//        slots: [{ court, date, start, end }]  start/end = phút trong ngày (VD 18:00 = 1080)
+//        kind: 'single' | 'monthly' (monthly = giữ cùng sân, cùng giờ 4 tuần liền)
+//        pay: 'deposit' | 'full'
+//   POST /api/courts/<code>/paid    khách báo đã chuyển khoản -> báo nhân viên qua Telegram
+//   POST /api/courts/<code>/cancel  huỷ (trước N giờ theo Cài đặt app)
+//   GET  /api/me/courts             lịch sân của khách
+//   POST /api/telegram/<bí mật>     webhook bot Telegram (nhân viên bấm Xác nhận / Huỷ)
+//   GET  /api/telegram/setup        gắn webhook cho bot (chạy 1 lần sau khi có token)
+//
+// Lịch chưa chuyển khoản sau HOLD_MIN phút thì tự mở lại cho người khác.
+
+import { sessionUser, getUser } from './account.js';
+
+const HOLD_MIN = 10;
+const WEEKS = 4;
+const VN = 7 * 3600e3;
+const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
+const s = (x, max = 200) => (typeof x === 'string' ? x.trim().slice(0, max) : '');
+const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+const DOW = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const dow = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();
+const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+const todayVN = () => new Date(Date.now() + VN).toISOString().slice(0, 10);
+// thời điểm (ms UTC) của 1 giờ trong ngày theo giờ Việt Nam
+const at = (date, min) => Date.parse(`${date}T00:00:00Z`) + min * 60e3 - VN;
+const dm = (date) => date.split('-').reverse().slice(0, 2).join('/');
+const esc = (x) => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const vnd = (n) => `${Number(n).toLocaleString('vi-VN')}đ`;
+
+function db(env) {
+  if (!env.DB) throw fail('Máy chủ chưa có cơ sở dữ liệu', 503);
+  return env.DB;
+}
+
+// Lịch còn hiệu lực (đang chiếm sân): đã xác nhận, hoặc chờ mà còn trong thời gian giữ / đã báo chuyển khoản
+const ACTIVE = `(status = 'confirmed' OR (status = 'pending' AND (paid_at IS NOT NULL OR created_at > ?)))`;
+const holdCutoff = () => Date.now() - HOLD_MIN * 60e3;
+
+// Giá 1 ô (theo giờ, chia theo bước) — giá cao điểm áp cho khung cao điểm T2–T6 và cả ngày T7, CN
+function slotPrice(c, date, min, kind) {
+  if (kind === 'monthly' && c.priceMonthly) return c.priceMonthly;
+  const d = dow(date);
+  const peak = d === 0 || d === 6 || (min >= c.peakFrom * 60 && min < c.peakTo * 60);
+  return peak ? (c.pricePeak || c.priceWeekday) : (c.priceWeekday || c.pricePeak);
+}
+
+function priceOf(c, slot, kind) {
+  let total = 0; let peakSlots = 0; let normalSlots = 0;
+  for (let m = slot.start; m < slot.end; m += c.step) {
+    const p = slotPrice(c, slot.date, m, kind);
+    if (p == null) return null;
+    total += (p * c.step) / 60;
+    const d = dow(slot.date);
+    if (d === 0 || d === 6 || (m >= c.peakFrom * 60 && m < c.peakTo * 60)) peakSlots++; else normalSlots++;
+  }
+  return { total: Math.round(total), peakSlots, normalSlots };
+}
+
+// Kiểm tra & mở rộng các ô khách chọn thành danh sách buổi cụ thể
+function expand(c, body) {
+  const kind = body.kind === 'monthly' ? 'monthly' : 'single';
+  const raw = Array.isArray(body.slots) ? body.slots.slice(0, 8) : [];
+  if (!raw.length) throw fail('Chọn sân và giờ trước');
+  const today = todayVN();
+  const maxDate = addDays(today, 30);
+  const out = [];
+  for (const r of raw) {
+    const court = parseInt(r.court, 10);
+    const start = parseInt(r.start, 10);
+    const end = parseInt(r.end, 10);
+    const date = s(r.date, 10);
+    if (!(court >= 1 && court <= c.count)) throw fail('Sân không hợp lệ');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date > maxDate) throw fail('Ngày không hợp lệ (đặt trước tối đa 30 ngày)');
+    if (!(start >= c.open * 60 && end <= c.close * 60 && end > start) || start % c.step || end % c.step) throw fail('Giờ không hợp lệ');
+    if (at(date, start) < Date.now()) throw fail('Khung giờ này đã qua');
+    const weeks = kind === 'monthly' ? WEEKS : 1;
+    for (let w = 0; w < weeks; w++) out.push({ court, date: addDays(date, w * 7), start, end });
+  }
+  return { kind, slots: out };
+}
+
+function quote(c, kind, slots, pay) {
+  let amount = 0; let peakSlots = 0; let normalSlots = 0;
+  for (const x of slots) {
+    const p = priceOf(c, x, kind);
+    if (!p) return { amount: null, deposit: null };
+    amount += p.total; peakSlots += p.peakSlots; normalSlots += p.normalSlots;
+  }
+  const pct = c.depositPct || 100;
+  const deposit = pay === 'full' ? amount : Math.min(amount, Math.ceil((amount * pct) / 100 / 1000) * 1000);
+  return { amount, deposit, peakSlots, normalSlots };
+}
+
+async function availability(env, date) {
+  const { results } = await db(env).prepare(
+    `SELECT court, start_min, end_min FROM court_bookings WHERE date = ? AND ${ACTIVE} ORDER BY court, start_min`,
+  ).bind(date, holdCutoff()).all();
+  return results;
+}
+
+const bookingCode = () => `S${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+
+async function book(env, deps, request, body) {
+  const uid = await sessionUser(env, request);
+  if (!uid) throw fail('Vui lòng đăng nhập Zalo để đặt sân', 401);
+  const user = await getUser(env, uid);
+  const cfg = await deps.appConfig(env, deps.ctx);
+  const c = cfg.court;
+  const { kind, slots } = expand(c, body);
+  const pay = body.pay === 'full' ? 'full' : 'deposit';
+  const q = quote(c, kind, slots, pay);
+  if (q.amount == null) throw fail('Shop chưa cập nhật giá sân, vui lòng gọi hoặc chat với shop', 409);
+  const name = s(body.name, 80) || user?.name || 'Khách Zalo';
+  const phone = s(body.phone, 15).replace(/[\s.]/g, '') || user?.phone || '';
+  if (!/^(0|\+84)\d{9}$/.test(phone)) throw fail('Cần số điện thoại để shop liên hệ');
+
+  const code = bookingCode();
+  const now = Date.now();
+  const D = db(env);
+  // Mỗi buổi chèn kèm điều kiện "không trùng giờ" để 2 người bấm cùng lúc không đặt trùng
+  const stmts = slots.map((x) => D.prepare(
+    `INSERT INTO court_bookings (code, user_id, court, date, start_min, end_min, kind, pay, amount, deposit, name, phone, note, status, created_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'pending', ?14
+     WHERE NOT EXISTS (SELECT 1 FROM court_bookings WHERE court = ?3 AND date = ?4 AND start_min < ?6 AND end_min > ?5
+       AND (status = 'confirmed' OR (status = 'pending' AND (paid_at IS NOT NULL OR created_at > ?15))))`,
+  ).bind(code, uid, x.court, x.date, x.start, x.end, kind, pay, q.amount, q.deposit, name, phone, s(body.note, 300), now, holdCutoff()));
+  const res = await D.batch(stmts);
+  const missed = res.map((r, i) => (r.meta?.changes ? null : slots[i])).filter(Boolean);
+  if (missed.length) {
+    await D.prepare('DELETE FROM court_bookings WHERE code = ?').bind(code).run();
+    const m = missed[0];
+    throw fail(`Sân ${m.court} ngày ${dm(m.date)} lúc ${hm(m.start)} vừa có người đặt, chọn giờ khác nhé`, 409);
+  }
+  return { code, kind, pay, amount: q.amount, deposit: q.deposit, holdMinutes: HOLD_MIN, expiresAt: now + HOLD_MIN * 60e3, bank: cfg.bank, slots };
+}
+
+async function rows(env, code, uid) {
+  const { results } = await db(env).prepare('SELECT * FROM court_bookings WHERE code = ? AND user_id = ? ORDER BY date, court').bind(code, uid).all();
+  if (!results.length) throw fail('Không tìm thấy lịch đặt sân', 404);
+  return results;
+}
+
+const describe = (list) => {
+  const first = list[0];
+  const courts = [...new Set(list.map((r) => r.court))].join(', ');
+  const time = `${hm(first.start_min)}–${hm(first.end_min)}`;
+  if (first.kind === 'monthly') {
+    const dates = [...new Set(list.map((r) => r.date))];
+    return `Sân ${courts} · cố định ${DOW[dow(first.date)]} hằng tuần · ${time} (${dm(dates[0])} → ${dm(dates.at(-1))})`;
+  }
+  const d = dm(first.date);
+  return `Sân ${courts} · ${DOW[dow(first.date)]} ${d} · ${time}`;
+};
+
+// ---- Telegram ----
+async function tgToken(env) {
+  const b = env.TELEGRAM_BOT_TOKEN;
+  if (!b) return null;
+  return typeof b === 'string' ? b : await b.get().catch(() => null);
+}
+async function tg(env, method, payload) {
+  const token = await tgToken(env);
+  if (!token) return null;
+  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  const d = await r.json().catch(() => ({}));
+  if (!d.ok) console.error('Telegram lỗi', method, JSON.stringify(d).slice(0, 300));
+  return d;
+}
+async function tgSecret(env) {
+  const token = await tgToken(env);
+  if (!token) return null;
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`mhs-tg:${token}`));
+  return [...new Uint8Array(h)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function staffChat(env) {
+  const r = await db(env).prepare("SELECT value FROM settings WHERE key = 'telegram_chat'").first();
+  return r?.value || null;
+}
+const keyboard = (code) => ({ inline_keyboard: [[{ text: '✅ Xác nhận', callback_data: `ok:${code}` }, { text: '❌ Huỷ', callback_data: `no:${code}` }]] });
+
+async function notifyStaff(env, list, title) {
+  const chat = await staffChat(env);
+  if (!chat) return;
+  const f = list[0];
+  const text = [
+    `${title} · <b>${f.code}</b>`,
+    esc(describe(list)),
+    `Khách: ${esc(f.name)} · ${esc(f.phone)}`,
+    `Tổng: ${vnd(f.amount)} · ${f.pay === 'full' ? 'chuyển full' : `cọc ${vnd(f.deposit)}`}`,
+    f.note ? `Ghi chú: ${esc(f.note)}` : '',
+    'Kiểm tra tài khoản rồi bấm Xác nhận.',
+  ].filter(Boolean).join('\n');
+  const d = await tg(env, 'sendMessage', { chat_id: chat, text, parse_mode: 'HTML', reply_markup: keyboard(f.code) });
+  const mid = d?.result?.message_id;
+  if (mid) await db(env).prepare('UPDATE court_bookings SET tg_message_id = ? WHERE code = ?').bind(mid, f.code).run();
+}
+
+async function pancakeOrder(env, deps, list) {
+  // Đơn Pancake cho thống kê: sản phẩm "Thuê sân cầu lông", phân loại Ngày thường / Cao điểm, số lượng = số ô 30 phút
+  try {
+    const cfg = await deps.appConfig(env, deps.ctx);
+    const c = cfg.court;
+    const products = await deps.allProducts(env, deps.ctx);
+    const prod = products.find((p) => deps.plain(p.name).includes('thue san'));
+    let normal = 0; let peak = 0;
+    for (const r of list) {
+      const p = priceOf(c, { date: r.date, start: r.start_min, end: r.end_min }, r.kind);
+      if (p) { normal += p.normalSlots; peak += p.peakSlots; }
+    }
+    const items = [];
+    if (prod) {
+      const vOf = (re) => prod.variations.find((v) => re.test(deps.plain(v.attrs.map((a) => a.value).join(' '))));
+      const vNormal = vOf(/thuong/) || prod.variations[0];
+      const vPeak = vOf(/cao diem|cuoi tuan/) || vNormal;
+      if (normal) items.push({ variation_id: vNormal.id, quantity: normal });
+      if (peak) items.push({ variation_id: vPeak.id, quantity: peak });
+    }
+    const f = list[0];
+    const order = {
+      bill_full_name: f.name, bill_phone_number: f.phone, items,
+      note: [`[ĐẶT SÂN ZALO MINI APP] ${f.code}`, describe(list), `Tổng ${vnd(f.amount)} · ${f.pay === 'full' ? 'chuyển full' : `cọc ${vnd(f.deposit)}`}`, f.note ? `Ghi chú: ${f.note}` : ''].filter(Boolean).join('\n'),
+    };
+    // Giá cố định tháng khác giá lẻ: ghi tổng đúng bằng giảm giá đơn
+    if (prod && items.length) {
+      const listTotal = items.reduce((a, it) => a + (prod.variations.find((v) => v.id === it.variation_id)?.basePrice || 0) * it.quantity, 0);
+      if (listTotal > f.amount) order.total_discount = listTotal - f.amount;
+    }
+    const source = await deps.orderSourceId(env, deps.ctx);
+    const res = await deps.pancake(env, '/orders', { method: 'POST', body: source != null ? { ...order, order_sources: source } : order });
+    const id = res.data?.id ?? res.id ?? null;
+    if (id) await db(env).prepare('UPDATE court_bookings SET pancake_order_id = ? WHERE code = ?').bind(String(id), f.code).run();
+  } catch (e) { console.error('Tạo đơn Pancake cho lịch sân lỗi', e.message, JSON.stringify(e.detail || {}).slice(0, 300)); }
+}
+
+async function markPaid(env, deps, request, code) {
+  const uid = await sessionUser(env, request);
+  if (!uid) throw fail('Vui lòng đăng nhập Zalo', 401);
+  const list = await rows(env, code, uid);
+  if (list[0].status !== 'pending') return { ok: true, status: list[0].status };
+  if (!list[0].paid_at && list[0].created_at < holdCutoff()) throw fail('Đã quá thời gian giữ sân, vui lòng đặt lại', 409);
+  if (!list[0].paid_at) {
+    await db(env).prepare('UPDATE court_bookings SET paid_at = ? WHERE code = ?').bind(Date.now(), code).run();
+    list.forEach((r) => { r.paid_at = Date.now(); });
+    deps.ctx.waitUntil(Promise.all([notifyStaff(env, list, '🏸 LỊCH SÂN MỚI'), pancakeOrder(env, deps, list)]));
+  }
+  return { ok: true, status: 'pending' };
+}
+
+async function cancel(env, deps, request, code) {
+  const uid = await sessionUser(env, request);
+  if (!uid) throw fail('Vui lòng đăng nhập Zalo', 401);
+  const list = await rows(env, code, uid);
+  const c = (await deps.appConfig(env, deps.ctx)).court;
+  const live = list.filter((r) => r.status === 'pending' || r.status === 'confirmed');
+  if (!live.length) return { ok: true };
+  const first = Math.min(...live.map((r) => at(r.date, r.start_min)));
+  if (first - Date.now() < c.cancelHours * 3600e3) throw fail(`Chỉ huỷ được trước ${c.cancelHours} giờ. Vui lòng gọi hoặc chat với shop.`, 409);
+  await db(env).prepare("UPDATE court_bookings SET status = 'cancelled' WHERE code = ? AND status IN ('pending','confirmed')").bind(code).run();
+  if (list[0].paid_at) deps.ctx.waitUntil(notifyStaff(env, list, '⚠️ KHÁCH HUỶ LỊCH (hoàn cọc nếu đã nhận)'));
+  return { ok: true };
+}
+
+async function myCourts(env, request) {
+  const uid = await sessionUser(env, request);
+  if (!uid) throw fail('Vui lòng đăng nhập Zalo', 401);
+  const { results } = await db(env).prepare('SELECT * FROM court_bookings WHERE user_id = ? ORDER BY created_at DESC LIMIT 200').bind(uid).all();
+  const groups = new Map();
+  for (const r of results) { if (!groups.has(r.code)) groups.set(r.code, []); groups.get(r.code).push(r); }
+  const cutoff = holdCutoff();
+  const items = [...groups.values()].map((list) => {
+    list.sort((a, b) => (a.date + a.start_min).localeCompare(b.date + b.start_min));
+    const f = list[0];
+    let status = f.status;
+    if (status === 'pending' && !f.paid_at && f.created_at < cutoff) status = 'expired';
+    const lastEnd = Math.max(...list.map((r) => at(r.date, r.end_min)));
+    const group = status === 'cancelled' || status === 'expired' ? 'cancel' : lastEnd < Date.now() ? 'past' : 'upcoming';
+    return {
+      code: f.code, kind: f.kind, title: describe(list), status, group, paid: !!f.paid_at,
+      amount: f.amount, deposit: f.deposit, pay: f.pay, expiresAt: f.created_at + HOLD_MIN * 60e3,
+      firstStart: Math.min(...list.map((r) => at(r.date, r.start_min))),
+      slots: list.map((r) => ({ court: r.court, date: r.date, start: r.start_min, end: r.end_min })),
+    };
+  });
+  return { items };
+}
+
+// Nhân viên bấm nút trong nhóm Telegram, hoặc gõ /lichsan để gắn nhóm nhận thông báo
+async function telegramWebhook(env, update) {
+  const D = db(env);
+  const msg = update.message;
+  if (msg?.text && /^\/(lichsan|start)/.test(msg.text) && msg.chat) {
+    await D.prepare("INSERT INTO settings (key, value) VALUES ('telegram_chat', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(msg.chat.id)).run();
+    await tg(env, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Đã gắn nhóm này để nhận lịch đặt sân từ Zalo Mini App.' });
+    return;
+  }
+  const cb = update.callback_query;
+  if (!cb?.data) return;
+  const chat = await staffChat(env);
+  if (String(cb.message?.chat?.id) !== chat) return tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: 'Nhóm này không quản lý lịch sân' });
+  const [act, code] = cb.data.split(':');
+  const by = [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(' ') || 'nhân viên';
+  const status = act === 'ok' ? 'confirmed' : 'cancelled';
+  const r = await D.prepare("UPDATE court_bookings SET status = ? WHERE code = ? AND status = 'pending'").bind(status, code).run();
+  const done = r.meta?.changes ? `${status === 'confirmed' ? '✅ Đã xác nhận' : '❌ Đã huỷ'} bởi ${by}` : 'Lịch này đã được xử lý trước đó';
+  await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: done });
+  if (cb.message) await tg(env, 'editMessageText', { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: `${cb.message.text}\n\n${done}` });
+}
+
+export async function handleCourts(request, env, url, deps) {
+  const p = url.pathname;
+  const m = request.method;
+  const { json } = deps;
+  if (m === 'GET' && p === '/api/courts') {
+    const date = s(url.searchParams.get('date'), 10) || todayVN();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw fail('Ngày không hợp lệ');
+    const cfg = await deps.appConfig(env, deps.ctx);
+    const busy = await availability(env, date);
+    const courts = Array.from({ length: cfg.court.count }, (_, i) => ({ court: i + 1, busy: busy.filter((b) => b.court === i + 1).map((b) => [b.start_min, b.end_min]) }));
+    return json({ date, today: todayVN(), now: Date.now(), court: cfg.court, courts }, 200, { 'cache-control': 'no-store' });
+  }
+  if (m === 'POST' && p === '/api/courts/quote') {
+    const body = await request.json();
+    const c = (await deps.appConfig(env, deps.ctx)).court;
+    const { kind, slots } = expand(c, body);
+    return json(quote(c, kind, slots, body.pay === 'full' ? 'full' : 'deposit'));
+  }
+  if (m === 'POST' && p === '/api/courts/book') return json(await book(env, deps, request, await request.json()));
+  const act = /^\/api\/courts\/(S[A-Z0-9]{5})\/(paid|cancel)$/.exec(p);
+  if (m === 'POST' && act) return json(act[2] === 'paid' ? await markPaid(env, deps, request, act[1]) : await cancel(env, deps, request, act[1]));
+  if (m === 'GET' && p === '/api/me/courts') return json(await myCourts(env, request), 200, { 'cache-control': 'no-store' });
+  if (m === 'GET' && p === '/api/telegram/setup') {
+    const secret = await tgSecret(env);
+    if (!secret) return json({ ok: false, error: 'Chưa có TELEGRAM_BOT_TOKEN' }, 503);
+    const d = await tg(env, 'setWebhook', { url: `${url.origin}/api/telegram/${secret}`, allowed_updates: ['message', 'callback_query'] });
+    return json({ ok: !!d?.ok, chat: (await staffChat(env)) ? 'đã gắn nhóm' : 'chưa gắn nhóm: gõ /lichsan trong nhóm nhân viên' });
+  }
+  if (m === 'POST' && p.startsWith('/api/telegram/')) {
+    const secret = await tgSecret(env);
+    if (!secret || p !== `/api/telegram/${secret}`) return json({ error: 'Không tìm thấy' }, 404);
+    await telegramWebhook(env, await request.json().catch(() => ({})));
+    return json({ ok: true });
+  }
+  return undefined;
+}
