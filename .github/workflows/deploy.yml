@@ -61,6 +61,16 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
+      - name: Cập nhật bảng D1 (khi đã gắn cơ sở dữ liệu)
+        run: |
+          if grep -q '^\[\[d1_databases\]\]' wrangler.toml; then
+            npx wrangler d1 migrations apply mhs-miniapp-db --remote
+          else
+            echo "Chưa gắn D1, bỏ qua"
+          fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy Cloudflare Worker
         run: npx wrangler deploy
         env:

@@ -7,10 +7,13 @@
 //   GET  /api/products/<productId>
 //   POST /api/orders     { customer, delivery, payment, items[], note }
 //   POST /api/bookings   { service, racket?, shoe?, time, date, customer }
+//   Tài khoản khách (/api/auth/*, /api/me*): xem src/account.js
 //
 // LƯU Ý: tên trường trong dữ liệu Pancake (retail_price, remain_quantity, fields...) viết theo
 // cấu trúc phổ biến của Pancake POS. Kiểm tra bằng GET /api/debug/variations (chỉ bật khi DEBUG=1)
 // rồi sửa hàm normalizeVariation() nếu lệch.
+
+import { handleAccount, sessionUser } from './account.js';
 
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
@@ -373,14 +376,16 @@ export default {
   async fetch(request, env, ctx) {
     const origin = request.headers.get('origin') || '';
     const allow = env.ALLOWED_ORIGINS === '*' ? '*' : (ids(env.ALLOWED_ORIGINS).has(origin) ? origin : '');
-    const cors = { 'access-control-allow-origin': allow, 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'content-type' };
+    const cors = { 'access-control-allow-origin': allow, 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS', 'access-control-allow-headers': 'content-type, authorization' };
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
 
     const url = new URL(request.url);
     const p = url.pathname;
     try {
-      let res;
-      if (request.method === 'GET' && p === '/api/categories') {
+      let res = await handleAccount(request, env, url, { json, pancake });
+      if (res) {
+        // route tài khoản đã xử lý
+      } else if (request.method === 'GET' && p === '/api/categories') {
         res = await cached(request, env, ctx, async () => {
           const d = await pancake(env, '/categories');
           return flatCats(d.data || d.categories || []);
@@ -427,6 +432,9 @@ export default {
           const { data, ...meta } = d;
           res = json(strip({ meta, sample: data }));
         }
+      } else if (request.method === 'POST' && (p === '/api/orders' || p === '/api/bookings') && env.REQUIRE_LOGIN === '1' && !(await sessionUser(env, request))) {
+        // Chống đơn rác: chỉ tài khoản Zalo đã đăng nhập mới đặt được
+        res = json({ error: 'Vui lòng đăng nhập Zalo để đặt hàng' }, 401);
       } else if (request.method === 'POST' && p === '/api/orders') {
         res = json(await createOrder(env, await request.json(), ctx));
       } else if (request.method === 'POST' && p === '/api/bookings') {
