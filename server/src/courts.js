@@ -12,10 +12,13 @@
 //   GET  /api/me/courts             lịch sân của khách
 //   POST /api/telegram/<bí mật>     webhook bot Telegram (nhân viên bấm Xác nhận / Huỷ)
 //   GET  /api/telegram/setup        gắn webhook cho bot (chạy 1 lần sau khi có token)
+//   GET  /admin                     trang quản lý cho nhân viên (link lấy bằng /quanly trong nhóm Telegram)
+//   GET  /api/admin/day?date=       POST /api/admin/book   POST /api/admin/status   (header x-admin)
 //
 // Lịch chưa chuyển khoản sau HOLD_MIN phút thì tự mở lại cho người khác.
 
 import { sessionUser, getUser } from './account.js';
+import { ADMIN_HTML } from './admin-page.js';
 
 const HOLD_MIN = 10;
 const WEEKS = 4;
@@ -241,14 +244,14 @@ async function pancakeOrder(env, deps, list) {
     const f = list[0];
     const order = {
       bill_full_name: f.name, bill_phone_number: f.phone, items,
-      note: [`[ĐẶT SÂN ZALO MINI APP] ${f.code}`, describe(list), `Tổng ${vnd(f.amount)} · ${f.pay === 'full' ? 'chuyển full' : `cọc ${vnd(f.deposit)}`}`, f.note ? `Ghi chú: ${f.note}` : ''].filter(Boolean).join('\n'),
+      note: [f.user_id === 'staff' ? `[ĐẶT SÂN TẠI QUẦY] ${f.code}` : `[ĐẶT SÂN ZALO MINI APP] ${f.code}`, describe(list), f.user_id === 'staff' ? `Tổng ${vnd(f.amount)}` : `Tổng ${vnd(f.amount)} · ${f.pay === 'full' ? 'chuyển full' : `cọc ${vnd(f.deposit)}`}`, f.note ? `Ghi chú: ${f.note}` : ''].filter(Boolean).join('\n'),
     };
     // Giá cố định tháng khác giá lẻ: ghi tổng đúng bằng giảm giá đơn
     if (prod && items.length) {
       const listTotal = items.reduce((a, it) => a + (prod.variations.find((v) => v.id === it.variation_id)?.basePrice || 0) * it.quantity, 0);
       if (listTotal > f.amount) order.total_discount = listTotal - f.amount;
     }
-    const source = await deps.orderSourceId(env, deps.ctx);
+    const source = f.user_id === 'staff' ? null : await deps.orderSourceId(env, deps.ctx);
     const res = await deps.pancake(env, '/orders', { method: 'POST', body: source != null ? { ...order, order_sources: source } : order });
     const id = res.data?.id ?? res.id ?? null;
     if (id) await db(env).prepare('UPDATE court_bookings SET pancake_order_id = ? WHERE code = ?').bind(String(id), f.code).run();
@@ -308,13 +311,18 @@ async function myCourts(env, request) {
 }
 
 // Nhân viên bấm nút trong nhóm Telegram, hoặc gõ /lichsan để gắn nhóm nhận thông báo
-async function telegramWebhook(env, update) {
+async function telegramWebhook(env, update, origin) {
   const D = db(env);
   const msg = update.message;
   if (msg?.text && /^\/(lichsan|start)/.test(msg.text) && msg.chat) {
     await D.prepare("INSERT INTO settings (key, value) VALUES ('telegram_chat', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(msg.chat.id)).run();
     await tg(env, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Đã gắn nhóm này để nhận lịch đặt sân từ Zalo Mini App.' });
     return;
+  }
+  if (msg?.text && /^\/quanly/.test(msg.text) && msg.chat) {
+    if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới mở được trang quản lý.' });
+    const link = `${origin}/admin#t=${await adminToken(env)}`;
+    return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: `🗂 Trang quản lý lịch sân (dùng được 7 ngày, gõ /quanly để lấy link mới):\n${link}`, disable_web_page_preview: true });
   }
   const cb = update.callback_query;
   if (!cb?.data) return;
@@ -327,6 +335,90 @@ async function telegramWebhook(env, update) {
   const done = r.meta?.changes ? `${status === 'confirmed' ? '✅ Đã xác nhận' : '❌ Đã huỷ'} bởi ${by}` : 'Lịch này đã được xử lý trước đó';
   await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: done });
   if (cb.message) await tg(env, 'editMessageText', { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: `${cb.message.text}\n\n${done}` });
+}
+
+// ---- Trang quản lý cho nhân viên: link ký bằng token bot, hạn 7 ngày ----
+async function adminSig(env, exp) {
+  const token = await tgToken(env);
+  if (!token) return null;
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`mhs-admin:${token}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(String(exp)));
+  return [...new Uint8Array(sig)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function adminToken(env) {
+  const exp = Math.floor(Date.now() / 1000) + 7 * 86400;
+  return `${exp}.${await adminSig(env, exp)}`;
+}
+async function isAdmin(env, request) {
+  const [exp, sig] = String(request.headers.get('x-admin') || '').split('.');
+  if (!/^\d+$/.test(exp || '') || Number(exp) < Date.now() / 1000) return false;
+  return !!sig && sig === (await adminSig(env, exp));
+}
+
+function rowPrice(c, r) {
+  if (r.user_id === 'staff-block') return 0;
+  if (r.custom_price != null) return r.custom_price;
+  const p = priceOf(c, { date: r.date, start: r.start_min, end: r.end_min }, r.kind);
+  return p ? p.total : 0;
+}
+
+async function adminDay(env, deps, date) {
+  const c = (await deps.appConfig(env, deps.ctx)).court;
+  const D = db(env);
+  const { results } = await D.prepare(
+    `SELECT * FROM court_bookings WHERE date = ? AND status != 'cancelled' ORDER BY court, start_min`,
+  ).bind(date).all();
+  const cutoff = holdCutoff();
+  const items = results.filter((r) => !(r.status === 'pending' && !r.paid_at && r.created_at < cutoff)).map((r) => ({
+    id: r.id, code: r.code, court: r.court, start: r.start_min, end: r.end_min, name: r.name, phone: r.phone, note: r.note,
+    kind: r.kind, status: r.status, paid: !!r.paid_at, source: r.user_id.startsWith('staff') ? (r.user_id === 'staff-block' ? 'block' : 'staff') : 'app',
+    price: rowPrice(c, r), pay: r.pay, deposit: r.deposit, amount: r.amount,
+  }));
+  const month = date.slice(0, 7);
+  const { results: mrows } = await D.prepare(
+    `SELECT * FROM court_bookings WHERE date LIKE ? AND status = 'confirmed'`,
+  ).bind(`${month}-%`).all();
+  const revenueMonth = mrows.reduce((a, r) => a + rowPrice(c, r), 0);
+  const revenueDay = items.filter((x) => x.status === 'confirmed').reduce((a, x) => a + x.price, 0);
+  return { date, court: c, items, revenueDay, revenueMonth, month };
+}
+
+async function adminBook(env, deps, body) {
+  const c = (await deps.appConfig(env, deps.ctx)).court;
+  const court = parseInt(body.court, 10);
+  const start = parseInt(body.start, 10);
+  const end = parseInt(body.end, 10);
+  const date = s(body.date, 10);
+  const block = body.type === 'block';
+  if (!(court >= 1 && court <= c.count)) throw fail('Sân không hợp lệ');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw fail('Ngày không hợp lệ');
+  if (!(start >= c.open * 60 && end <= c.close * 60 && end > start) || start % c.step || end % c.step) throw fail('Giờ không hợp lệ');
+  const name = block ? (s(body.name, 80) || 'Khoá sân') : s(body.name, 80);
+  const phone = block ? '' : s(body.phone, 15).replace(/[\s.]/g, '');
+  if (!block && !name) throw fail('Nhập tên khách');
+  const customPrice = body.price === '' || body.price == null ? null : Math.max(0, parseInt(String(body.price).replace(/\D/g, ''), 10) || 0);
+  const amount = block ? 0 : customPrice ?? (priceOf(c, { date, start, end }, 'single')?.total || 0);
+  const code = bookingCode();
+  const now = Date.now();
+  const r = await db(env).prepare(
+    `INSERT INTO court_bookings (code, user_id, court, date, start_min, end_min, kind, pay, amount, deposit, name, phone, note, status, paid_at, custom_price, created_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'single', 'full', ?7, ?7, ?8, ?9, ?10, 'confirmed', ?11, ?12, ?11
+     WHERE NOT EXISTS (SELECT 1 FROM court_bookings WHERE court = ?3 AND date = ?4 AND start_min < ?6 AND end_min > ?5
+       AND (status = 'confirmed' OR (status = 'pending' AND (paid_at IS NOT NULL OR created_at > ?13))))`,
+  ).bind(code, block ? 'staff-block' : 'staff', court, date, start, end, amount, name, phone, s(body.note, 300), now, block ? null : customPrice, holdCutoff()).run();
+  if (!r.meta?.changes) throw fail('Khung giờ này đã có lịch, chọn giờ khác', 409);
+  if (!block && body.pancake) {
+    const list = (await db(env).prepare('SELECT * FROM court_bookings WHERE code = ?').bind(code).all()).results;
+    deps.ctx.waitUntil(pancakeOrder(env, deps, list));
+  }
+  return { ok: true, code };
+}
+
+async function adminStatus(env, body) {
+  const code = s(body.code, 10);
+  const status = body.status === 'confirmed' ? 'confirmed' : 'cancelled';
+  await db(env).prepare("UPDATE court_bookings SET status = ? WHERE code = ? AND status IN ('pending','confirmed')").bind(status, code).run();
+  return { ok: true };
 }
 
 export async function handleCourts(request, env, url, deps) {
@@ -354,6 +446,14 @@ export async function handleCourts(request, env, url, deps) {
   const act = /^\/api\/courts\/(S[A-Z0-9]{5})\/(paid|cancel)$/.exec(p);
   if (m === 'POST' && act) return json(act[2] === 'paid' ? await markPaid(env, deps, request, act[1]) : await cancel(env, deps, request, act[1]));
   if (m === 'GET' && p === '/api/me/courts') return json(await myCourts(env, request), 200, { 'cache-control': 'no-store' });
+  if (p === '/admin' && m === 'GET') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  if (p.startsWith('/api/admin/')) {
+    if (!(await isAdmin(env, request))) return json({ error: 'Link quản lý hết hạn. Gõ /quanly trong nhóm Telegram để lấy link mới.' }, 401);
+    if (m === 'GET' && p === '/api/admin/day') return json(await adminDay(env, deps, s(url.searchParams.get('date'), 10) || todayVN()), 200, { 'cache-control': 'no-store' });
+    if (m === 'POST' && p === '/api/admin/book') return json(await adminBook(env, deps, await request.json()));
+    if (m === 'POST' && p === '/api/admin/status') return json(await adminStatus(env, await request.json()));
+    return json({ error: 'Không tìm thấy' }, 404);
+  }
   if (m === 'GET' && p === '/api/telegram/setup') {
     const secret = await tgSecret(env);
     if (!secret) return json({ ok: false, error: 'Chưa có TELEGRAM_BOT_TOKEN' }, 503);
@@ -363,7 +463,7 @@ export async function handleCourts(request, env, url, deps) {
   if (m === 'POST' && p.startsWith('/api/telegram/')) {
     const secret = await tgSecret(env);
     if (!secret || p !== `/api/telegram/${secret}`) return json({ error: 'Không tìm thấy' }, 404);
-    await telegramWebhook(env, await request.json().catch(() => ({})));
+    await telegramWebhook(env, await request.json().catch(() => ({})), url.origin);
     return json({ ok: true });
   }
   return undefined;
