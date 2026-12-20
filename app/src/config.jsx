@@ -23,7 +23,7 @@ export const DEFAULTS = {
     { id: 0, label: 'Mẫu khác', desc: 'Tự mô tả hoặc gửi ảnh mẫu qua Zalo', custom: true },
   ],
   pickupTimes: ['8h', '10h', '14h', '16h', '17h', '18h', '19h', '20h'],
-  court: { count: 2, open: 5, close: 22, step: 30, priceWeekday: null, pricePeak: null, priceMonthly: null, peakFrom: 17, peakTo: 21, depositPct: null, cancelHours: 4 },
+  court: { count: 2, open: 5, close: 22, step: 30, minMinutes: 60, priceWeekday: null, pricePeak: null, priceMonthly: null, peakFrom: 17, peakTo: 21, depositPct: null, cancelHours: 4 },
   bank: { name: '', account: '', owner: '' },
 };
 

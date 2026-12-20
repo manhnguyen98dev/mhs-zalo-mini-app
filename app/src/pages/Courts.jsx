@@ -5,7 +5,8 @@ import { useAuth } from '../auth.jsx';
 import { useConfig } from '../config.jsx';
 import { hm, DOW, todayVN, addDays, dowOf, dm } from '../courtUtil.js';
 
-const PARTS = [['Sáng', 5, 12], ['Chiều', 12, 17], ['Tối', 17, 22]];
+// Chia ngày thành 4 khung để mỗi hàng tối đa 10 ô, đủ chỗ ghi giờ trong ô
+const PARTS = [['Sáng', 5, 10], ['Trưa', 10, 14], ['Chiều', 14, 18], ['Tối', 18, 22]];
 
 export default function Courts() {
   const nav = useNavigate();
@@ -15,8 +16,9 @@ export default function Courts() {
   const [kind, setKind] = useState('single');
   const [date, setDate] = useState(todayVN());
   const [data, setData] = useState(null);
-  const [part, setPart] = useState(2);
+  const [part, setPart] = useState(3);
   const [sel, setSel] = useState({}); // { [court]: { start, end } }
+  const [weekdays, setWeekdays] = useState([]); // cố định tháng: các thứ trong tuần (0 = CN)
   const [pay, setPay] = useState('deposit');
   const [quote, setQuote] = useState(null);
   const [note, setNote] = useState('');
@@ -26,8 +28,13 @@ export default function Courts() {
   const c = data?.court || cfg.court;
   const step = c.step || 30;
   const days = useMemo(() => Array.from({ length: 14 }, (_, i) => addDays(todayVN(), i)), []);
-  const load = () => api.courts(date).then(setData).catch((e) => openSnackbar({ text: e.message, type: 'error' }));
-  useEffect(() => { setSel({}); setData(null); load(); }, [date]);
+  const monthly = kind === 'monthly';
+  const wdKey = monthly ? [...weekdays].sort().join(',') : '';
+  const load = () => api.courts(date, wdKey).then(setData).catch((e) => openSnackbar({ text: e.message, type: 'error' }));
+  useEffect(() => { setSel({}); setData(null); load(); }, [date, wdKey]);
+  useEffect(() => { if (monthly && !weekdays.length) setWeekdays([dowOf(date)]); }, [monthly]);
+  const minM = c.minMinutes || 60;
+  const minText = minM % 60 === 0 ? `${minM / 60} giờ` : `${minM} phút`;
   useEffect(() => { setPhone((x) => x || auth.user?.phone || auth.defaultAddress?.phone || ''); }, [auth.user, auth.defaultAddress]);
 
   const [, pFrom, pTo] = PARTS[part];
@@ -35,7 +42,7 @@ export default function Courts() {
   const to = Math.min(pTo, c.close) * 60;
   const cols = [];
   for (let m = from; m < to; m += step) cols.push(m);
-  const nowMin = date === todayVN() ? Math.floor((Date.now() + 7 * 3600e3) % 864e5 / 60e3) : -1;
+  const nowMin = !monthly && date === todayVN() ? Math.floor((Date.now() + 7 * 3600e3) % 864e5 / 60e3) : -1;
   const isBusy = (court, m) => m < nowMin || (data?.courts.find((x) => x.court === court)?.busy || []).some(([s, e]) => s < m + step && e > m);
   const isPeak = (m) => [0, 6].includes(dowOf(date)) || (m >= c.peakFrom * 60 && m < c.peakTo * 60);
   const slots = Object.entries(sel).map(([court, r]) => ({ court: Number(court), date, start: r.start, end: r.end }));
@@ -45,7 +52,8 @@ export default function Courts() {
     const r = sel[court];
     const free = (a, b) => { for (let x = a; x < b; x += step) if (isBusy(court, x)) return false; return true; };
     let next;
-    if (!r) next = { start: m, end: m + step };
+    // bấm ô đầu tiên: chọn luôn thời lượng tối thiểu (1 giờ) nếu còn trống
+    if (!r) next = m + minM <= c.close * 60 && free(m, m + minM) ? { start: m, end: m + minM } : { start: m, end: m + step };
     else if (m >= r.start && m < r.end) next = null; // bấm lại vào ô đã chọn: bỏ chọn
     else if (m >= r.end) next = free(r.end, m + step) ? { start: r.start, end: m + step } : { start: m, end: m + step };
     else next = free(m, r.start) ? { start: m, end: r.end } : { start: m, end: m + step };
@@ -62,16 +70,19 @@ export default function Courts() {
   useEffect(() => {
     if (!slots.length) return setQuote(null);
     let live = true;
-    api.courtQuote({ slots, kind, pay }).then((q) => live && setQuote(q)).catch(() => live && setQuote(null));
+    if (slots.some((x) => x.end - x.start < minM)) return setQuote(null);
+    api.courtQuote({ slots, kind, pay, weekdays }).then((q) => live && setQuote(q)).catch(() => live && setQuote(null));
     return () => { live = false; };
-  }, [JSON.stringify(slots), kind, pay]);
+  }, [JSON.stringify(slots), kind, pay, wdKey]);
 
   async function submit() {
     if (!slots.length) return openSnackbar({ text: 'Chọn sân và giờ', type: 'warning' });
+    if (slots.some((x) => x.end - x.start < minM)) return openSnackbar({ text: `Mỗi buổi đặt tối thiểu ${minText}`, type: 'warning' });
+    if (monthly && !weekdays.length) return openSnackbar({ text: 'Chọn ít nhất 1 thứ trong tuần', type: 'warning' });
     setBusy(true);
     try {
       if (!auth.loggedIn) await auth.login();
-      const b = await api.courtBook({ slots, kind, pay, note, phone, name: auth.user?.name });
+      const b = await api.courtBook({ slots, kind, pay, weekdays, note, phone, name: auth.user?.name });
       nav(`/court-pay/${b.code}`);
     } catch (e) {
       openSnackbar({ text: e.message, type: 'error' });
@@ -81,7 +92,7 @@ export default function Courts() {
 
   const price = (p) => (p ? `${money(p)}/giờ` : 'liên hệ');
   const summary = slots.map((x) => `Sân ${x.court} · ${hm(x.start)}–${hm(x.end)}`).join(' + ');
-  const W = Math.floor(280 / Math.max(cols.length, 1));
+  const W = Math.floor(282 / Math.max(cols.length, 1));
 
   return (
     <Page className="page" style={{ paddingBottom: 100 }}>
@@ -92,10 +103,9 @@ export default function Courts() {
           <button className={`opt ${kind === 'single' ? 'on' : ''}`} onClick={() => setKind('single')}>Đặt lẻ</button>
           <button className={`opt ${kind === 'monthly' ? 'on' : ''}`} onClick={() => setKind('monthly')}>Cố định theo tháng</button>
         </div>
-        {kind === 'monthly' && <span className="note">Giữ cùng sân, cùng giờ vào {DOW[dowOf(date)]} hằng tuần trong 4 tuần, bắt đầu {dm(date)}.</span>}
 
         <div className="box">
-          <h2 className="h3">Chọn ngày</h2>
+          <h2 className="h3">{monthly ? 'Bắt đầu từ ngày' : 'Chọn ngày'}</h2>
           <div className="row" style={{ gap: 8, overflowX: 'auto', paddingBottom: 2 }}>
             {days.map((d) => (
               <button key={d} className={`chip ${d === date ? 'on' : ''}`} style={{ height: 56, display: 'flex', flexDirection: 'column', justifyContent: 'center', borderRadius: 12, border: '1px solid #DDD', flex: 'none' }} onClick={() => setDate(d)}>
@@ -105,16 +115,26 @@ export default function Courts() {
           </div>
         </div>
 
+        {monthly && (
+          <div className="box">
+            <div className="between"><h2 className="h3">Chơi vào các thứ</h2><span className="muted">chọn được nhiều thứ</span></div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7,minmax(0,1fr))', gap: 6 }}>
+              {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                <button key={d} className={`opt ${weekdays.includes(d) ? 'on' : ''}`} style={{ padding: 0 }}
+                  onClick={() => setWeekdays((w) => (w.includes(d) ? w.filter((x) => x !== d) : [...w, d]))}>{DOW[d]}</button>
+              ))}
+            </div>
+            <span className="note">Giữ cùng sân, cùng giờ vào {weekdays.length ? [1, 2, 3, 4, 5, 6, 0].filter((d) => weekdays.includes(d)).map((d) => DOW[d]).join(', ') : '…'} hằng tuần trong 4 tuần, từ {dm(date)}{data?.dates ? ` (${data.dates.length} buổi)` : ''}. Ô xám là giờ đã có người đặt ở ít nhất 1 buổi.</span>
+          </div>
+        )}
+
         <div className="box">
-          <div className="between"><h2 className="h3">Chọn sân & giờ</h2><span className="muted">bấm ô đầu rồi ô cuối</span></div>
+          <div className="between"><h2 className="h3">Chọn sân & giờ</h2><span className="muted">tối thiểu {minText}/buổi</span></div>
           <div className="row" style={{ gap: 6 }}>
-            {PARTS.map(([l, a, b], i) => <button key={l} className={`chip ${i === part ? 'on' : ''}`} style={{ border: '1px solid #DDD' }} onClick={() => setPart(i)}>{l} {a}–{b}h</button>)}
+            {PARTS.map(([l, a, b], i) => <button key={l} className={`chip ${i === part ? 'on' : ''}`} style={{ border: '1px solid #DDD', flex: 1, padding: 0, height: 44, display: 'flex', flexDirection: 'column', justifyContent: 'center', lineHeight: 1.2 }} onClick={() => setPart(i)}>{l}<span style={{ fontSize: 11, fontWeight: 500 }}>{a}–{b}h</span></button>)}
           </div>
           {!data ? <div className="muted">Đang tải lịch sân…</div> : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ display: 'flex' }}><div style={{ width: 48, flex: 'none' }} />
-                {cols.map((m) => <div key={m} style={{ width: W, flex: 'none', fontSize: 10, color: '#5A5A5A' }}>{m % 60 === 0 ? `${m / 60}h` : ''}</div>)}
-              </div>
               {data.courts.map(({ court }) => (
                 <div key={court} style={{ display: 'flex', alignItems: 'center' }}>
                   <div style={{ width: 48, flex: 'none', fontSize: 13, fontWeight: 700 }}>Sân {court}</div>
@@ -124,7 +144,8 @@ export default function Courts() {
                     const b = isBusy(court, m);
                     const bg = on ? 'var(--red)' : b ? '#D9D6CF' : isPeak(m) ? '#FFF3D1' : '#fff';
                     return <button key={m} aria-label={`Sân ${court} ${hm(m)}${b ? ' đã đặt' : ''}`} disabled={b} onClick={() => tap(court, m)}
-                      style={{ width: W - 3, height: 44, marginRight: 3, flex: 'none', borderRadius: 7, border: on || b ? 0 : '1px solid #E6E4DF', background: bg, padding: 0, cursor: b ? 'default' : 'pointer' }} />;
+                      style={{ width: W - 3, height: 44, marginRight: 3, flex: 'none', borderRadius: 7, border: on || b ? 0 : '1px solid #E6E4DF', background: bg, padding: 0, cursor: b ? 'default' : 'pointer',
+                        fontSize: 9, fontWeight: m % 60 === 0 ? 700 : 500, letterSpacing: -0.3, color: on ? '#fff' : b ? '#9A9A9A' : '#1A1A1A', fontFamily: 'inherit' }}>{hm(m)}</button>;
                   })}
                 </div>
               ))}
@@ -159,7 +180,7 @@ export default function Courts() {
       </div>
       <div className="bar">
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-          <span className="muted" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{summary ? `${DOW[dowOf(date)]} ${dm(date)} · ${summary}` : 'Chưa chọn giờ'}</span>
+          <span className="muted" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{summary ? `${monthly ? `Cố định ${[1, 2, 3, 4, 5, 6, 0].filter((d) => weekdays.includes(d)).map((d) => DOW[d]).join(', ')}` : `${DOW[dowOf(date)]} ${dm(date)}`} · ${summary}` : 'Chưa chọn giờ'}</span>
           <span className="price" style={{ fontSize: 18, fontWeight: 800 }}>{quote?.amount != null ? money(quote.amount) : slots.length ? 'Liên hệ' : ''}</span>
         </div>
         <button className="btn big" disabled={busy || !slots.length} onClick={submit}>{busy ? 'Đang giữ sân…' : auth.loggedIn ? 'Đặt sân' : 'Đăng nhập & đặt'}</button>

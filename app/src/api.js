@@ -40,7 +40,7 @@ export const api = {
   deleteAddress: (id) => req(`/api/me/addresses/${id}`, { method: 'DELETE' }),
   myOrders: (page = 1) => req(`/api/me/orders?page=${page}`),
   // Đặt sân
-  courts: (date) => req(`/api/courts?date=${date}`),
+  courts: (date, weekdays) => req(`/api/courts?date=${date}${weekdays ? `&weekdays=${weekdays}` : ''}`),
   courtQuote: (body) => req('/api/courts/quote', { method: 'POST', body: JSON.stringify(body) }),
   courtBook: (body) => req('/api/courts/book', { method: 'POST', body: JSON.stringify(body) }),
   courtPaid: (code) => req(`/api/courts/${code}/paid`, { method: 'POST', body: '{}' }),

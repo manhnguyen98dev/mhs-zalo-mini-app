@@ -276,6 +276,7 @@ export async function appConfig(env, ctx) {
     open: n('Giờ mở cửa') ?? 5,
     close: n('Giờ đóng cửa') || 22,
     step: n('Bước đặt (phút)') || 30,
+    minMinutes: n('Tối thiểu mỗi buổi (phút)') || 60,
     priceWeekday: n('Giá ngày thường (đ/giờ)') || null,
     pricePeak: n('Giá cao điểm & cuối tuần (đ/giờ)') || null,
     priceMonthly: n('Giá cố định tháng (đ/giờ)') || null,

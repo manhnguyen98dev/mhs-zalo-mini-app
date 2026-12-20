@@ -4,7 +4,8 @@
 //   POST /api/courts/quote  { slots, kind }      -> giá tạm tính (không cần đăng nhập)
 //   POST /api/courts/book   { slots, kind, pay, note }  (cần đăng nhập Zalo)
 //        slots: [{ court, date, start, end }]  start/end = phút trong ngày (VD 18:00 = 1080)
-//        kind: 'single' | 'monthly' (monthly = giữ cùng sân, cùng giờ 4 tuần liền)
+//        kind: 'single' | 'monthly' (monthly = giữ cùng sân, cùng giờ vào các thứ `weekdays` trong 4 tuần, từ slot.date)
+//        Mỗi buổi tối thiểu minMinutes (Cài đặt app, mặc định 60 phút)
 //        pay: 'deposit' | 'full'
 //   POST /api/courts/<code>/paid    khách báo đã chuyển khoản -> báo nhân viên qua Telegram
 //   POST /api/courts/<code>/cancel  huỷ (trước N giờ theo Cài đặt app)
@@ -61,13 +62,23 @@ function priceOf(c, slot, kind) {
   return { total: Math.round(total), peakSlots, normalSlots };
 }
 
-// Kiểm tra & mở rộng các ô khách chọn thành danh sách buổi cụ thể
+// Kiểm tra & mở rộng các ô khách chọn thành danh sách buổi cụ thể.
+// Cố định tháng: khách chọn các thứ trong tuần (weekdays) + ngày bắt đầu; giữ cùng sân, cùng giờ trong 4 tuần.
+export function monthlyDates(from, weekdays) {
+  const out = [];
+  for (let i = 0; i < WEEKS * 7; i++) { const d = addDays(from, i); if (weekdays.includes(dow(d))) out.push(d); }
+  return out;
+}
+
 function expand(c, body) {
   const kind = body.kind === 'monthly' ? 'monthly' : 'single';
   const raw = Array.isArray(body.slots) ? body.slots.slice(0, 8) : [];
   if (!raw.length) throw fail('Chọn sân và giờ trước');
   const today = todayVN();
   const maxDate = addDays(today, 30);
+  const min = c.minMinutes || 60;
+  const weekdays = kind === 'monthly' ? [...new Set((Array.isArray(body.weekdays) ? body.weekdays : []).map(Number).filter((x) => x >= 0 && x <= 6))] : [];
+  if (kind === 'monthly' && !weekdays.length) throw fail('Chọn ít nhất 1 thứ trong tuần');
   const out = [];
   for (const r of raw) {
     const court = parseInt(r.court, 10);
@@ -77,11 +88,13 @@ function expand(c, body) {
     if (!(court >= 1 && court <= c.count)) throw fail('Sân không hợp lệ');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date > maxDate) throw fail('Ngày không hợp lệ (đặt trước tối đa 30 ngày)');
     if (!(start >= c.open * 60 && end <= c.close * 60 && end > start) || start % c.step || end % c.step) throw fail('Giờ không hợp lệ');
-    if (at(date, start) < Date.now()) throw fail('Khung giờ này đã qua');
-    const weeks = kind === 'monthly' ? WEEKS : 1;
-    for (let w = 0; w < weeks; w++) out.push({ court, date: addDays(date, w * 7), start, end });
+    if (end - start < min) throw fail(`Mỗi buổi đặt tối thiểu ${min >= 60 && min % 60 === 0 ? `${min / 60} giờ` : `${min} phút`}`);
+    const dates = kind === 'monthly' ? monthlyDates(date, weekdays).filter((d) => at(d, start) > Date.now()) : [date];
+    if (kind === 'single' && at(date, start) < Date.now()) throw fail('Khung giờ này đã qua');
+    if (!dates.length) throw fail('Không còn buổi nào trong khoảng đã chọn');
+    for (const d of dates) out.push({ court, date: d, start, end });
   }
-  return { kind, slots: out };
+  return { kind, slots: out, weekdays };
 }
 
 function quote(c, kind, slots, pay) {
@@ -96,10 +109,11 @@ function quote(c, kind, slots, pay) {
   return { amount, deposit, peakSlots, normalSlots };
 }
 
-async function availability(env, date) {
+async function availability(env, dates) {
+  const qs = dates.map(() => '?').join(',');
   const { results } = await db(env).prepare(
-    `SELECT court, start_min, end_min FROM court_bookings WHERE date = ? AND ${ACTIVE} ORDER BY court, start_min`,
-  ).bind(date, holdCutoff()).all();
+    `SELECT court, start_min, end_min FROM court_bookings WHERE date IN (${qs}) AND ${ACTIVE} ORDER BY court, start_min`,
+  ).bind(...dates, holdCutoff()).all();
   return results;
 }
 
@@ -150,8 +164,9 @@ const describe = (list) => {
   const courts = [...new Set(list.map((r) => r.court))].join(', ');
   const time = `${hm(first.start_min)}–${hm(first.end_min)}`;
   if (first.kind === 'monthly') {
-    const dates = [...new Set(list.map((r) => r.date))];
-    return `Sân ${courts} · cố định ${DOW[dow(first.date)]} hằng tuần · ${time} (${dm(dates[0])} → ${dm(dates.at(-1))})`;
+    const dates = [...new Set(list.map((r) => r.date))].sort();
+    const days = [...new Set(dates.map(dow))].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => DOW[d]).join(', ');
+    return `Sân ${courts} · cố định ${days} hằng tuần · ${time} · ${dates.length} buổi (${dm(dates[0])} → ${dm(dates.at(-1))})`;
   }
   const d = dm(first.date);
   return `Sân ${courts} · ${DOW[dow(first.date)]} ${d} · ${time}`;
@@ -318,10 +333,13 @@ export async function handleCourts(request, env, url, deps) {
   if (m === 'GET' && p === '/api/courts') {
     const date = s(url.searchParams.get('date'), 10) || todayVN();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw fail('Ngày không hợp lệ');
+    // weekdays=1,3 -> lịch cố định tháng: gộp giờ bận của mọi buổi trong 4 tuần
+    const wd = (url.searchParams.get('weekdays') || '').split(',').filter((x) => /^[0-6]$/.test(x)).map(Number);
+    const dates = wd.length ? monthlyDates(date, wd) : [date];
     const cfg = await deps.appConfig(env, deps.ctx);
-    const busy = await availability(env, date);
+    const busy = dates.length ? await availability(env, dates) : [];
     const courts = Array.from({ length: cfg.court.count }, (_, i) => ({ court: i + 1, busy: busy.filter((b) => b.court === i + 1).map((b) => [b.start_min, b.end_min]) }));
-    return json({ date, today: todayVN(), now: Date.now(), court: cfg.court, courts }, 200, { 'cache-control': 'no-store' });
+    return json({ date, dates, today: todayVN(), now: Date.now(), court: cfg.court, courts }, 200, { 'cache-control': 'no-store' });
   }
   if (m === 'POST' && p === '/api/courts/quote') {
     const body = await request.json();
