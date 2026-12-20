@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Page, useNavigate } from 'zmp-ui';
 import { api } from '../api.js';
+import { openChat } from 'zmp-sdk/apis';
 import { useConfig } from '../config.jsx';
 import ProductCard from '../components/ProductCard.jsx';
 
@@ -70,7 +71,7 @@ export default function Home() {
           <span style={{ fontSize: 13, lineHeight: 1.5 }}>{SHOP.address}<br />Zalo / Hotline: {SHOP.phoneText}</span>
           <div className="grid2">
             {SHOP.zaloOA
-              ? <a className="btn" href={`https://zalo.me/${SHOP.zaloOA}`}>Chat Zalo</a>
+              ? <button className="btn" onClick={() => openChat({ type: 'oa', id: SHOP.zaloOA }).catch(() => { window.location.href = `https://zalo.me/${SHOP.zaloOA}`; })}>Chat Zalo</button>
               : <a className="btn" href={`tel:${SHOP.phone}`}>Gọi shop</a>}
             <a className="btn outline" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(SHOP.address)}`}>Chỉ đường</a>
           </div>
