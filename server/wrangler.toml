@@ -37,6 +37,12 @@ binding = "ZALO_APP_SECRET"
 store_id = "1ba8c02ec47546af90d98e9abcbe6041"
 secret_name = "ZALO_APP_SECRET"
 
+# Token bot Telegram báo lịch sân cho nhân viên
+[[secrets_store_secrets]]
+binding = "TELEGRAM_BOT_TOKEN"
+store_id = "1ba8c02ec47546af90d98e9abcbe6041"
+secret_name = "TELEGRAM_BOT_TOKEN"
+
 # Cơ sở dữ liệu tài khoản khách (bảng trong server/migrations, tự cập nhật khi deploy)
 [[d1_databases]]
 binding = "DB"
