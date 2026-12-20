@@ -23,8 +23,22 @@ ORDER_SOURCE_NAME = "Zalo Mini App"
 CACHE_SECONDS = "300"
 # "1" = ẩn sản phẩm hết hàng theo tồn kho Pancake. Để "0" khi chưa nhập tồn kho.
 TRACK_STOCK = "0"
+# "1" = chỉ tài khoản Zalo đã đăng nhập mới đặt hàng / đặt lịch được (chống đơn rác)
+REQUIRE_LOGIN = "1"
 
 [[secrets_store_secrets]]
 binding = "PANCAKE_API_KEY"
 store_id = "1ba8c02ec47546af90d98e9abcbe6041"
 secret_name = "PANCAKE_API_KEY"
+
+# App Secret Key của Zalo Mini App (dùng để đổi mã lấy số điện thoại khách)
+[[secrets_store_secrets]]
+binding = "ZALO_APP_SECRET"
+store_id = "1ba8c02ec47546af90d98e9abcbe6041"
+secret_name = "ZALO_APP_SECRET"
+
+# Cơ sở dữ liệu tài khoản khách (bảng trong server/migrations, tự cập nhật khi deploy)
+[[d1_databases]]
+binding = "DB"
+database_name = "mhs-miniapp-db"
+database_id = "ac7b71a4-e5dd-4f63-b400-6b64cd21ce7b"
