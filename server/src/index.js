@@ -456,6 +456,10 @@ export default {
           lines.push([v.barcode || '', x.name, v.attrs.map((a) => a.value).join(' / '), v.basePrice ?? '', x.categories.map((c) => c.name).join(', '), v.id].map(esc).join(','));
         }
         res = new Response(lines.join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+      } else if (request.method === 'GET' && p === '/api/debug-km' && url.searchParams.get('k') === '1b5bd8a32cc4ecc73ba1b4f86349661e') {
+        // TẠM: xem cấu trúc khuyến mãi / voucher trên Pancake (sẽ gỡ)
+        const safe = async (path) => { try { return await pancake(env, path, { query: { page_size: 20 } }); } catch (e) { return { error: e.message, detail: e.detail }; } };
+        res = json({ vouchers: await safe('/vouchers'), promotions: await safe('/promotion_advance') });
       } else if (request.method === 'POST' && p === '/api/promo/check') {
         // Xem trước mã ở giỏ hàng; số tiền thật tính lại khi tạo đơn
         const b = await request.json();
