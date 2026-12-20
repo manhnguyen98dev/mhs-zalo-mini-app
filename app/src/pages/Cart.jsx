@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
 import { api, money } from '../api.js';
 import { useCart } from '../cart.jsx';
+import { useAuth } from '../auth.jsx';
 
 export default function Cart() {
   const cart = useCart();
@@ -12,12 +13,24 @@ export default function Cart() {
   const [f, setF] = useState({ name: '', phone: '', address: '', note: '' });
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const auth = useAuth();
+  // Điền sẵn từ địa chỉ mặc định / tài khoản Zalo (chỉ điền ô còn trống)
+  const fill = (a) => setF((x) => ({ ...x, name: a.name || x.name, phone: a.phone || x.phone, address: a.address || x.address }));
+  useEffect(() => {
+    const a = auth.defaultAddress;
+    setF((x) => ({ ...x,
+      name: x.name || a?.name || auth.user?.name || '',
+      phone: x.phone || a?.phone || auth.user?.phone || '',
+      address: x.address || a?.address || '' }));
+  }, [auth.user, auth.defaultAddress]);
 
   async function submit() {
     if (!f.name.trim() || !f.phone.trim()) return openSnackbar({ text: 'Điền họ tên và số điện thoại', type: 'warning' });
     if (delivery === 'ship' && !f.address.trim()) return openSnackbar({ text: 'Điền địa chỉ nhận hàng', type: 'warning' });
     setBusy(true);
     try {
+      // Chỉ tài khoản Zalo mới đặt được (503 = máy chủ chưa bật tài khoản: tạm cho đặt như cũ)
+      if (!auth.loggedIn) await auth.login().catch((e) => { if (e.status !== 503) throw e; });
       await api.order({
         customer: { name: f.name, phone: f.phone, address: f.address },
         delivery, payment, note: f.note,
@@ -69,6 +82,11 @@ export default function Cart() {
             <button className={`opt ${delivery === 'ship' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setDelivery('ship')}>Giao tận nơi</button>
             <button className={`opt ${delivery === 'store' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setDelivery('store')}>Nhận tại cửa hàng</button>
           </div>
+          {auth.addresses.length > 1 && delivery === 'ship' && (
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {auth.addresses.map((a) => <button key={a.id} className={`chip ${f.address === a.address ? 'on' : ''}`} style={{ border: '1px solid #DDD' }} onClick={() => fill(a)}>{a.address.slice(0, 28)}</button>)}
+            </div>
+          )}
           <label className="lbl">Họ tên<input className="in" value={f.name} onChange={set('name')} placeholder="Nguyễn Văn A" /></label>
           <label className="lbl">Số điện thoại<input className="in" type="tel" value={f.phone} onChange={set('phone')} placeholder="09xx xxx xxx" /></label>
           {delivery === 'ship'
@@ -89,7 +107,7 @@ export default function Cart() {
       </div>
       <div className="bar">
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}><span className="muted">Tổng tiền hàng</span><span className="price" style={{ fontSize: 19, fontWeight: 800 }}>{money(cart.total)}</span></div>
-        <button className="btn big" style={{ padding: '0 28px' }} disabled={busy} onClick={submit}>{busy ? 'Đang gửi…' : 'Đặt hàng'}</button>
+        <button className="btn big" style={{ padding: '0 28px' }} disabled={busy} onClick={submit}>{busy ? 'Đang gửi…' : auth.loggedIn ? 'Đặt hàng' : 'Đăng nhập Zalo & đặt'}</button>
       </div>
     </Page>
   );

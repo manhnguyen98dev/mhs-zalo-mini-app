@@ -1,12 +1,16 @@
 const BASE = import.meta.env.VITE_API_BASE || '';
 
+export const TOKEN_KEY = 'mhs_session_v1';
+const token = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } };
+
 async function req(path, opts = {}) {
+  const t = token();
   const res = await fetch(`${BASE}${path}`, {
     ...opts,
-    headers: { 'content-type': 'application/json', ...(opts.headers || {}) },
+    headers: { 'content-type': 'application/json', ...(t ? { authorization: `Bearer ${t}` } : {}), ...(opts.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Không kết nối được, thử lại sau');
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Không kết nối được, thử lại sau'), { status: res.status });
   return data;
 }
 
@@ -28,6 +32,13 @@ export const api = {
   product: (id) => req(`/api/products/${encodeURIComponent(id)}`),
   order: (body) => req('/api/orders', { method: 'POST', body: JSON.stringify(body) }),
   booking: (body) => req('/api/bookings', { method: 'POST', body: JSON.stringify(body) }),
+  // Tài khoản khách
+  login: (accessToken) => req('/api/auth/login', { method: 'POST', body: JSON.stringify({ accessToken }) }),
+  phone: (accessToken, phoneToken) => req('/api/auth/phone', { method: 'POST', body: JSON.stringify({ accessToken, phoneToken }) }),
+  me: () => req('/api/me'),
+  saveAddress: (a) => req('/api/me/addresses', { method: 'POST', body: JSON.stringify(a) }),
+  deleteAddress: (id) => req(`/api/me/addresses/${id}`, { method: 'DELETE' }),
+  myOrders: (page = 1) => req(`/api/me/orders?page=${page}`),
 };
 
 export const money = (n) => (n == null ? 'Liên hệ' : `${Number(n).toLocaleString('vi-VN')}đ`);

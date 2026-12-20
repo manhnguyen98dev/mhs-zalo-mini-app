@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
 import { api } from '../api.js';
 import { useConfig } from '../config.jsx';
 import KgPicker from '../components/KgPicker.jsx';
+import { useAuth } from '../auth.jsx';
 
 const today = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 
@@ -22,11 +23,19 @@ export default function Booking() {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
+  const auth = useAuth();
+  useEffect(() => {
+    const a = auth.defaultAddress;
+    setName((x) => x || a?.name || auth.user?.name || '');
+    setPhone((x) => x || auth.user?.phone || a?.phone || '');
+  }, [auth.user, auth.defaultAddress]);
 
   async function submit() {
     if (!name.trim() || !phone.trim()) return openSnackbar({ text: 'Điền họ tên và số điện thoại', type: 'warning' });
     setBusy(true);
     try {
+      // Chỉ tài khoản Zalo mới đặt được (503 = máy chủ chưa bật tài khoản: tạm cho đặt như cũ)
+      if (!auth.loggedIn) await auth.login().catch((e) => { if (e.status !== 503) throw e; });
       await api.booking({
         service: svc, time, date, customer: { name, phone },
         racket: svc === 'racket' ? { string: str, kg: kg / 10, count } : undefined,
@@ -78,7 +87,7 @@ export default function Booking() {
         <div className="box">
           <label className="lbl">Họ tên<input className="in" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nguyễn Văn A" /></label>
           <label className="lbl">Số điện thoại<input className="in" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="09xx xxx xxx" /></label>
-          <button className="btn big" disabled={busy} onClick={submit}>{busy ? 'Đang gửi…' : 'Gửi yêu cầu đặt lịch'}</button>
+          <button className="btn big" disabled={busy} onClick={submit}>{busy ? 'Đang gửi…' : auth.loggedIn ? 'Gửi yêu cầu đặt lịch' : 'Đăng nhập Zalo & gửi lịch'}</button>
         </div>
       </div>
     </Page>
