@@ -293,6 +293,23 @@ function printNote(p) {
   return lines.join('\n');
 }
 
+// Nguồn đơn "Zalo Mini App" trên Pancake: tìm id theo tên (ORDER_SOURCE_NAME), cache 1 giờ. Không thấy thì bỏ qua.
+async function orderSourceId(env, ctx) {
+  const name = plain(env.ORDER_SOURCE_NAME || 'Zalo Mini App');
+  const key = new Request('https://cache.local/order-source-v1');
+  const hit = await caches.default.match(key);
+  if (hit) return (await hit.json()).id;
+  let id = null;
+  try {
+    const d = await pancake(env, '/order_source');
+    const list = d.data || d.order_sources || [];
+    const flat = list.flatMap((x) => [x, ...(x.children || x.sub_sources || [])]);
+    id = flat.find((x) => plain(x.name ?? x.title) === name)?.id ?? null;
+  } catch (e) { console.error('Không đọc được nguồn đơn', e.message); }
+  if (id != null) ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify({ id }), { headers: { 'cache-control': 'max-age=3600' } })));
+  return id;
+}
+
 async function createOrder(env, body, ctx) {
   const customer = checkCustomer(body.customer);
   // Giá lấy lại ở server, không tin giá app gửi lên
@@ -326,7 +343,13 @@ async function createOrder(env, body, ctx) {
     items: pancakeItems,
     note: notes.join('\n'),
   };
-  const res = await pancake(env, '/orders', { method: 'POST', body: order });
+  const source = await orderSourceId(env, ctx);
+  let res;
+  if (source != null) {
+    try { res = await pancake(env, '/orders', { method: 'POST', body: { ...order, order_sources: source } }); }
+    catch (e) { console.error('Tạo đơn kèm nguồn lỗi, thử lại không kèm nguồn', JSON.stringify(e.detail || {}).slice(0, 300)); }
+  }
+  if (!res) res = await pancake(env, '/orders', { method: 'POST', body: order });
   return { ok: true, orderId: res.data?.id ?? res.id ?? null };
 }
 
