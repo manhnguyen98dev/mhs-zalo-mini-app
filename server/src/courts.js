@@ -221,21 +221,22 @@ async function pancakeOrder(env, deps, list) {
   try {
     const cfg = await deps.appConfig(env, deps.ctx);
     const c = cfg.court;
-    const products = await deps.allProducts(env, deps.ctx);
-    const prod = products.find((p) => deps.plain(p.name).includes('thue san'));
+    // Dạng 1: 1 sản phẩm "Thuê sân…" có 2 phân loại; Dạng 2: 2 sản phẩm riêng "Thuê sân … ngày thường" / "Thuê sân … cao điểm"
+    const products = (await deps.allProducts(env, deps.ctx)).filter((p) => deps.plain(p.name).includes('thue san'));
+    const vars = products.flatMap((p) => p.variations.map((v) => ({ ...v, label: deps.plain(`${p.name} ${v.attrs.map((a) => a.value).join(' ')}`) })));
     let normal = 0; let peak = 0;
     for (const r of list) {
       const p = priceOf(c, { date: r.date, start: r.start_min, end: r.end_min }, r.kind);
       if (p) { normal += p.normalSlots; peak += p.peakSlots; }
     }
     const items = [];
-    if (prod) {
-      const vOf = (re) => prod.variations.find((v) => re.test(deps.plain(v.attrs.map((a) => a.value).join(' '))));
-      const vNormal = vOf(/thuong/) || prod.variations[0];
-      const vPeak = vOf(/cao diem|cuoi tuan/) || vNormal;
+    const vPeak = vars.find((v) => /cao diem|cuoi tuan/.test(v.label));
+    const vNormal = vars.find((v) => v !== vPeak && /thuong/.test(v.label)) || vars.find((v) => v !== vPeak) || vPeak;
+    if (vNormal) {
       if (normal) items.push({ variation_id: vNormal.id, quantity: normal });
-      if (peak) items.push({ variation_id: vPeak.id, quantity: peak });
+      if (peak) items.push({ variation_id: (vPeak || vNormal).id, quantity: peak });
     }
+    const prod = vNormal ? { variations: vars } : null;
     const f = list[0];
     const order = {
       bill_full_name: f.name, bill_phone_number: f.phone, items,
