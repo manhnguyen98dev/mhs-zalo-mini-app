@@ -17,7 +17,7 @@ export default function Cart() {
   const auth = useAuth();
   const [promo, setPromo] = useState(null);
   const [promoErr, setPromoErr] = useState('');
-  const checkPromo = (code) => api.promoCheck({ code, scope: 'shop', subtotal: cart.total, phone: f.phone })
+  const checkPromo = (code) => api.promoCheck({ code, scope: 'shop', subtotal: cart.total, phone: f.phone, items: cart.items.map((i) => ({ variationId: i.variationId, quantity: i.quantity })) })
     .then((p) => { setPromo(p); setPromoErr(''); return p; })
     .catch((e) => { setPromo(null); setPromoErr(e.message); });
   // Giỏ đổi thì tính lại mã (đơn tối thiểu, % giảm)

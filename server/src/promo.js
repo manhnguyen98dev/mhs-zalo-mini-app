@@ -2,6 +2,7 @@
 //   Mục = "Mã giảm giá" · Tên = mã (VD KHAITRUONG) · Giá trị = "10%" hoặc "50000"
 //   Tuỳ chọn (cách nhau dấu ;):  hàng | sân | tất cả ; từ 300000 ; tối đa 50000 ; từ ngày 01/01/2027 ; đến 31/01/2027 ;
 //                                100 lượt ; 1 lần/khách ; tắt
+// Ngoài ra đọc thêm mã tạo trên Pancake POS (Khuyến mãi → Mã giảm giá), xem pancakeVouchers.
 // Danh sách mã KHÔNG gửi ra /api/config; app chỉ hỏi POST /api/promo/check.
 //
 // Lượt dùng lưu ở bảng promo_uses (D1). Lịch sân hết hạn giữ chỗ / bị huỷ thì trả lại lượt.
@@ -19,7 +20,7 @@ export function parsePromos(rows, plain) {
     const code = normCode(r[1]);
     const v = String(r[2] || '').trim();
     if (!code || !v) return null;
-    const p = { code, percent: null, amount: null, scope: 'all', min: 0, max: null, from: null, to: null, limit: null, perCustomer: null, off: false };
+    const p = { source: 'sheet', categories: null, fromTs: null, toTs: null, code, percent: null, amount: null, scope: 'all', min: 0, max: null, from: null, to: null, limit: null, perCustomer: null, off: false };
     if (/%/.test(v)) p.percent = Math.min(100, parseFloat(v.replace(',', '.')) || 0);
     else p.amount = money(v);
     for (const raw of String(r[3] || '').split(';')) {
@@ -45,7 +46,35 @@ export function parsePromos(rows, plain) {
 export function promoLabel(p) {
   const what = p.percent ? `Giảm ${p.percent}%${p.max ? ` (tối đa ${vnd(p.max)})` : ''}` : `Giảm ${vnd(p.amount)}`;
   const where = p.scope === 'shop' ? ' cho đơn hàng' : p.scope === 'court' ? ' tiền sân' : '';
-  return `${what}${where}${p.min ? `, đơn từ ${vnd(p.min)}` : ''}${p.to ? `, hạn ${p.to.split('-').reverse().join('/')}` : ''}`;
+  return `${what}${where}${p.categories ? ' (áp dụng cho một số danh mục)' : ''}${p.min ? `, đơn từ ${vnd(p.min)}` : ''}${p.to ? `, hạn ${p.to.split('-').reverse().join('/')}` : ''}`;
+}
+
+// Mã giảm giá tạo trên Pancake POS (GET /vouchers). Tên voucher = mã khách nhập.
+// promo_code_info: discount, is_percent, max_discount_by_percent; coupon_info.category_ids: chỉ giảm cho các danh mục đó (gồm danh mục con)
+export async function pancakeVouchers(env, deps) {
+  const key = new Request('https://cache.local/pancake-vouchers-v1');
+  const hit = await caches.default.match(key);
+  let list;
+  if (hit) list = await hit.json();
+  else {
+    const d = await deps.pancake(env, '/vouchers', { query: { page_size: 100 } });
+    const cats = deps.flatCats((await deps.pancake(env, '/categories').catch(() => ({}))).data || []);
+    const below = (id) => { const out = [String(id)]; for (const c of cats) if (String(c.parentId) === String(id)) out.push(...below(c.id)); return out; };
+    list = (d.data || []).map((v) => {
+      const info = v.promo_code_info || {};
+      const ci = v.coupon_info || {};
+      const ids = ci.is_categories && Array.isArray(ci.category_ids) && ci.category_ids.length ? [...new Set(ci.category_ids.flatMap(below))] : null;
+      const ts = (x) => (x ? Date.parse(/Z|[+-]\d\d:?\d\d$/.test(x) ? x : `${x}Z`) : null);
+      return {
+        source: 'pancake', id: v.id, code: normCode(v.name), scope: 'all', min: 0, limit: null, perCustomer: null, from: null, to: null,
+        percent: info.is_percent ? Number(info.discount) || 0 : null, amount: info.is_percent ? null : Number(info.discount) || null,
+        max: Number(info.max_discount_by_percent) || null, off: !v.is_activated || v.is_removed === true,
+        fromTs: ts(v.start_time), toTs: ts(v.end_time), categories: ids,
+      };
+    }).filter((p) => p.code && (p.percent || p.amount));
+    deps.ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(list), { headers: { 'cache-control': 'max-age=120' } })));
+  }
+  return list.map((p) => ({ ...p, categories: p.categories ? new Set(p.categories) : null }));
 }
 
 // Số lượt đã dùng (lịch sân chỉ tính khi còn hiệu lực)
@@ -60,7 +89,7 @@ async function used(env, code, phone, holdCutoff) {
 }
 
 // Trả về { code, discount, label } hoặc ném lỗi tiếng Việt
-export async function applyPromo(env, promos, { code, scope, subtotal, phone, holdCutoff }) {
+export async function applyPromo(env, promos, { code, scope, subtotal, phone, holdCutoff, eligible }) {
   const c = normCode(code);
   if (!c) return null;
   const p = promos.find((x) => x.code === c);
@@ -69,15 +98,20 @@ export async function applyPromo(env, promos, { code, scope, subtotal, phone, ho
   if (p.scope !== 'all' && p.scope !== scope) throw fail(p.scope === 'court' ? 'Mã này chỉ dùng khi đặt sân' : 'Mã này chỉ dùng cho đơn mua hàng');
   if (p.from && today < p.from) throw fail(`Mã dùng từ ngày ${p.from.split('-').reverse().join('/')}`);
   if (p.to && today > p.to) throw fail('Mã giảm giá đã hết hạn');
+  if (p.fromTs && Date.now() < p.fromTs) throw fail(`Mã dùng từ ngày ${new Date(p.fromTs + VN).toISOString().slice(0, 10).split('-').reverse().join('/')}`);
+  if (p.toTs && Date.now() > p.toTs) throw fail('Mã giảm giá đã hết hạn');
   if (p.min && subtotal < p.min) throw fail(`Mã áp dụng cho đơn từ ${vnd(p.min)}`);
   if ((p.limit || p.perCustomer) && env.DB) {
     const u = await used(env, c, phone, holdCutoff ?? Date.now() - 10 * 60e3);
     if (p.limit && u.all >= p.limit) throw fail('Mã giảm giá đã hết lượt');
     if (p.perCustomer && u.mine >= p.perCustomer) throw fail('Bạn đã dùng mã này rồi');
   }
-  let discount = p.percent ? Math.floor((subtotal * p.percent) / 100 / 1000) * 1000 : p.amount;
+  // Mã giới hạn danh mục: chỉ tính trên phần hàng thuộc danh mục đó
+  const base = p.categories ? (eligible ? eligible(p.categories) : 0) : subtotal;
+  if (p.categories && !base) throw fail(scope === 'court' ? 'Mã này không áp dụng cho tiền sân' : 'Mã này không áp dụng cho sản phẩm trong giỏ');
+  let discount = p.percent ? Math.floor((base * p.percent) / 100 / 1000) * 1000 : p.amount;
   if (p.max) discount = Math.min(discount, p.max);
-  discount = Math.max(0, Math.min(discount, subtotal));
+  discount = Math.max(0, Math.min(discount, base));
   return { code: c, discount, label: promoLabel(p) };
 }
 

@@ -15,7 +15,7 @@
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
-import { parsePromos, applyPromo, recordUse } from './promo.js';
+import { parsePromos, applyPromo, recordUse, pancakeVouchers } from './promo.js';
 import { handleCourts, notifyText, morningReport } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
@@ -236,7 +236,24 @@ async function configRows(env, ctx) {
 // Mã giảm giá đọc riêng, không nằm trong /api/config (để khách không xem được danh sách mã)
 export async function promos(env, ctx) {
   const rows = await configRows(env, ctx);
-  return parsePromos(rows.filter((r) => plain(r[0]) === 'ma giam gia' && r[1]), plain);
+  const sheet = parsePromos(rows.filter((r) => plain(r[0]) === 'ma giam gia' && r[1]), plain);
+  // Mã tạo trên Pancake (Khuyến mãi → Mã giảm giá); trùng tên thì dòng trong sheet được ưu tiên
+  const pc = await pancakeVouchers(env, { pancake, ctx, flatCats }).catch((e) => { console.error('Đọc voucher Pancake lỗi', e.message); return []; });
+  return [...sheet, ...pc.filter((v) => !sheet.some((x) => x.code === v.code))];
+}
+
+// Giỏ hàng -> tạm tính + hàm tính phần tiền thuộc các danh mục (cho mã giới hạn danh mục)
+async function cartBase(env, ctx, items) {
+  const byId = new Map();
+  for (const p of await pricedProducts(env, ctx)) for (const v of p.variations) byId.set(String(v.id), { v, cats: p.categories.map((c) => String(c.id)) });
+  const lines = (Array.isArray(items) ? items.slice(0, 50) : []).map((it) => {
+    const x = byId.get(String(it.variationId ?? it.variation_id));
+    return x ? { price: (x.v.price || 0) * Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1)), cats: x.cats } : null;
+  }).filter(Boolean);
+  return {
+    subtotal: lines.reduce((a, l) => a + l.price, 0),
+    eligible: (cats) => lines.filter((l) => l.cats.some((c) => cats.has(c))).reduce((a, l) => a + l.price, 0),
+  };
 }
 
 export async function appConfig(env, ctx) {
@@ -369,7 +386,7 @@ async function createOrder(env, body, ctx) {
     return item;
   });
   const subtotal = pancakeItems.reduce((a, it) => a + ((priceOf.get(String(it.variation_id))?.price || 0) * it.quantity), 0);
-  const promo = body.promo ? await applyPromo(env, await promos(env, ctx), { code: body.promo, scope: 'shop', subtotal, phone: customer.phone }) : null;
+  const promo = body.promo ? await applyPromo(env, await promos(env, ctx), { code: body.promo, scope: 'shop', subtotal, phone: customer.phone, eligible: (await cartBase(env, ctx, pancakeItems)).eligible }) : null;
   if (promo) notes.push(`Mã giảm giá ${promo.code}: -${promo.discount.toLocaleString('vi-VN')}đ`);
   const pickup = body.delivery === 'store';
   notes.push(pickup ? 'Nhận tại cửa hàng' : 'Giao tận nơi');
@@ -456,16 +473,14 @@ export default {
           lines.push([v.barcode || '', x.name, v.attrs.map((a) => a.value).join(' / '), v.basePrice ?? '', x.categories.map((c) => c.name).join(', '), v.id].map(esc).join(','));
         }
         res = new Response(lines.join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'public, max-age=300' } });
-      } else if (request.method === 'GET' && p === '/api/debug-km' && url.searchParams.get('k') === '1b5bd8a32cc4ecc73ba1b4f86349661e') {
-        // TẠM: xem cấu trúc khuyến mãi / voucher trên Pancake (sẽ gỡ)
-        const safe = async (path) => { try { return await pancake(env, path, { query: { page_size: 20 } }); } catch (e) { return { error: e.message, detail: e.detail }; } };
-        res = json({ vouchers: await safe('/vouchers'), promotions: await safe('/promotion_advance') });
       } else if (request.method === 'POST' && p === '/api/promo/check') {
         // Xem trước mã ở giỏ hàng; số tiền thật tính lại khi tạo đơn
         const b = await request.json();
         const uid = await sessionUser(env, request);
         const phone = uid && env.DB ? (await env.DB.prepare('SELECT phone FROM users WHERE id = ?').bind(uid).first().catch(() => null))?.phone : '';
-        const r = await applyPromo(env, await promos(env, ctx), { code: b.code, scope: b.scope === 'court' ? 'court' : 'shop', subtotal: Math.max(0, parseInt(b.subtotal, 10) || 0), phone: phone || String(b.phone || '').replace(/[\s.]/g, '') });
+        const base = Array.isArray(b.items) && b.items.length ? await cartBase(env, ctx, b.items) : null;
+        const r = await applyPromo(env, await promos(env, ctx), { code: b.code, scope: b.scope === 'court' ? 'court' : 'shop',
+          subtotal: base ? base.subtotal : Math.max(0, parseInt(b.subtotal, 10) || 0), eligible: base?.eligible, phone: phone || String(b.phone || '').replace(/[\s.]/g, '') });
         if (!r) throw Object.assign(new Error('Nhập mã giảm giá'), { status: 400 });
         res = json(r);
       } else if (request.method === 'GET' && p === '/api/config') {

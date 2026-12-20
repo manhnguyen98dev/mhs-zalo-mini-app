@@ -129,7 +129,10 @@ async function courtPromo(env, deps, code, c, kind, slots, phone) {
   if (!code || !deps.promos) return null;
   const base = quote(c, kind, slots, 'full');
   if (base.amount == null) return null;
-  return applyPromo(env, await deps.promos(env, deps.ctx), { code, scope: 'court', subtotal: base.amount, phone, holdCutoff: holdCutoff() });
+  // Mã Pancake giới hạn danh mục: áp dụng nếu sản phẩm "Thuê sân…" nằm trong danh mục đó
+  const courtCats = (await deps.allProducts(env, deps.ctx)).filter((p) => deps.plain(p.name).includes('thue san')).flatMap((p) => p.categories.map((x) => String(x.id)));
+  const eligible = (cats) => (courtCats.some((x) => cats.has(x)) ? base.amount : 0);
+  return applyPromo(env, await deps.promos(env, deps.ctx), { code, scope: 'court', subtotal: base.amount, phone, holdCutoff: holdCutoff(), eligible });
 }
 
 const bookingCode = () => `S${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
