@@ -85,7 +85,7 @@ jobs:
       - name: Tạo file .env cho build và zmp
         run: |
           {
-            echo "VITE_API_BASE=${{ vars.VITE_API_BASE }}"
+            echo "VITE_API_BASE=${{ vars.VITE_API_BASE || 'https://mhs-miniapp-api.manhnt198.workers.dev' }}"
             echo "APP_ID=${{ secrets.ZMP_APP_ID }}"
             echo "ZMP_TOKEN=${{ secrets.ZMP_ACCESS_TOKEN }}"
           } > .env
