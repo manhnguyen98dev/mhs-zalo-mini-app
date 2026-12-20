@@ -1,0 +1,352 @@
+// Server trung gian: Mini App <-> Pancake POS.
+// Giữ api key phía server, chỉ trả về các trường cần hiển thị (không lộ giá nhập).
+//
+// API cho app:
+//   GET  /api/categories
+//   GET  /api/products?category=<id>&q=<từ khoá>&page=1
+//   GET  /api/products/<productId>
+//   POST /api/orders     { customer, delivery, payment, items[], note }
+//   POST /api/bookings   { service, racket?, shoe?, time, date, customer }
+//
+// LƯU Ý: tên trường trong dữ liệu Pancake (retail_price, remain_quantity, fields...) viết theo
+// cấu trúc phổ biến của Pancake POS. Kiểm tra bằng GET /api/debug/variations (chỉ bật khi DEBUG=1)
+// rồi sửa hàm normalizeVariation() nếu lệch.
+
+const json = (data, status = 200, extra = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', ...extra },
+  });
+
+async function getKey(env) {
+  const b = env.PANCAKE_API_KEY;
+  if (!b) throw new Error('Chưa cấu hình PANCAKE_API_KEY');
+  return typeof b === 'string' ? b : await b.get(); // Secrets Store binding dùng .get()
+}
+
+async function pancake(env, path, { method = 'GET', query = {}, body } = {}) {
+  const key = await getKey(env);
+  const url = new URL(`${env.PANCAKE_BASE}/shops/${env.SHOP_ID}${path}`);
+  url.searchParams.set('api_key', key);
+  for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = { raw: text.slice(0, 500) }; }
+  if (!res.ok || data.success === false) {
+    const err = new Error(`Pancake ${res.status}`);
+    err.detail = data;
+    throw err;
+  }
+  return data;
+}
+
+const ids = (s) => new Set(String(s || '').split(',').map((x) => x.trim()).filter(Boolean));
+
+// Bỏ dấu tiếng Việt để tìm kiếm / so tên
+const plain = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+
+function kindOf(product, env) {
+  const cats = (product.categories || []).map((c) => String(c.id ?? c));
+  const name = plain(product.name);
+  // Vợt cầu lông: theo danh mục cấu hình, hoặc tên có "vợt cầu lông"
+  if (cats.some((c) => ids(env.RACKET_CATEGORY_IDS).has(c)) || /vot cau long/.test(name)) return 'racket';
+  // Áo: theo danh mục cấu hình, hoặc tên bắt đầu bằng "áo" / có chữ "áo" riêng (không tính "quần áo")
+  if (cats.some((c) => ids(env.SHIRT_CATEGORY_IDS).has(c)) || /(^|\s)ao(\s|$)/.test(name.replace(/quan ao/g, ''))) return 'shirt';
+  return 'normal';
+}
+
+// Chuyển 1 biến thể Pancake sang dạng gọn cho app. CHỈ giữ trường công khai.
+function normalizeVariation(v) {
+  const attrs = (v.fields || []).map((f) => ({ name: f.name, value: f.value }));
+  return {
+    id: v.id,
+    productId: v.product_id ?? v.product?.id,
+    barcode: v.barcode || null,
+    attrs, // ví dụ [{name:'Size', value:'41'}, {name:'Màu', value:'Trắng'}]
+    basePrice: v.retail_price ?? v.price ?? null, // giá trên Pancake
+    price: v.retail_price ?? v.price ?? null,     // giá bán trên app (có thể bị bảng giá Google Sheet thay)
+    listPrice: null,                               // giá gạch ngang
+    stock: v.remain_quantity ?? null,
+    images: v.images || [],
+    hidden: !!(v.is_hidden || v.is_removed),
+  };
+}
+
+function groupProducts(variations, env) {
+  const map = new Map();
+  for (const v of variations) {
+    if (v.is_hidden || v.is_removed) continue;
+    const p = v.product || {};
+    const pid = v.product_id ?? p.id;
+    if (!map.has(pid)) {
+      map.set(pid, {
+        id: pid,
+        name: p.name || v.name || '',
+        categories: (p.categories || []).map((c) => ({ id: c.id, name: c.name })),
+        kind: kindOf(p, env),
+        image: p.image || (v.images || [])[0] || null,
+        variations: [],
+      });
+    }
+    map.get(pid).variations.push(normalizeVariation(v));
+  }
+  return [...map.values()].map((p) => {
+    const prices = p.variations.map((x) => x.price).filter((x) => x != null);
+    return { ...p, minPrice: prices.length ? Math.min(...prices) : null, inStock: env.TRACK_STOCK !== '1' || p.variations.some((x) => (x.stock ?? 1) > 0) };
+  });
+}
+
+async function cached(request, env, ctx, produce) {
+  const cache = caches.default;
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const res = json(await produce(), 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
+  ctx.waitUntil(cache.put(request, res.clone()));
+  return res;
+}
+
+// Danh mục Pancake có thể lồng nhau (nodes/children) và tên nằm ở name hoặc text
+function flatCats(list, parentId = null, out = []) {
+  for (const c of list || []) {
+    out.push({ id: c.id, name: c.name ?? c.text ?? c.title ?? '', parentId: c.parent_id ?? parentId });
+    flatCats(c.nodes || c.children || c.sub_categories, c.id, out);
+  }
+  return out;
+}
+
+// Lấy hết các trang biến thể (Pancake trả theo trang)
+async function allVariations(env, query) {
+  const out = [];
+  for (let page = 1; page <= 30; page++) {
+    const d = await pancake(env, '/products/variations', { query: { ...query, page_size: 100, page_number: page } });
+    const rows = d.data || [];
+    out.push(...rows);
+    const totalPages = d.total_pages ?? (d.total_entries ? Math.ceil(d.total_entries / 100) : null);
+    if (!rows.length || rows.length < 100 || (totalPages && page >= totalPages)) break;
+  }
+  return out;
+}
+
+// Toàn bộ sản phẩm, cache chung một chỗ để tìm kiếm / lọc danh mục làm ở server
+async function allProducts(env, ctx) {
+  const key = new Request('https://cache.local/all-products-v3');
+  const hit = await caches.default.match(key);
+  if (hit) return hit.json();
+  const list = groupProducts(await allVariations(env, {}), env);
+  ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(list), { headers: { 'cache-control': `max-age=${env.CACHE_SECONDS || 300}` } })));
+  return list;
+}
+
+// ---- Bảng giá từ Google Sheet (tab "Giá Zalo" xuất bản dạng CSV) ----
+// Cột: Mã vạch | SKU | Giá FB/Zalo | Giá niêm yết (SKU = mã biến thể Pancake khi SP chưa có mã vạch). Dòng không có trong bảng thì dùng giá Pancake.
+function parseCSV(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+const num = (x) => { const n = parseInt(String(x || '').replace(/[^\d]/g, ''), 10); return Number.isFinite(n) && n > 0 ? n : null; };
+
+async function priceTable(env, ctx) {
+  if (!env.PRICE_CSV_URL) return new Map();
+  const key = new Request('https://cache.local/price-table-v1');
+  const hit = await caches.default.match(key);
+  let text;
+  if (hit) text = await hit.text();
+  else {
+    const r = await fetch(env.PRICE_CSV_URL, { redirect: 'follow' });
+    if (!r.ok) { console.error('Không đọc được bảng giá', r.status); return new Map(); }
+    text = await r.text();
+    ctx.waitUntil(caches.default.put(key, new Response(text, { headers: { 'cache-control': `max-age=${env.CACHE_SECONDS || 300}` } })));
+  }
+  const rows = parseCSV(text);
+  const head = (rows.shift() || []).map(plain);
+  const iCode = head.findIndex((h) => h.includes('ma vach'));
+  const iSale = head.findIndex((h) => h.includes('zalo'));
+  const iList = head.findIndex((h) => h.includes('niem yet'));
+  const iSku = head.findIndex((h) => h.includes('sku'));
+  const map = new Map();
+  for (const r of rows) {
+    const val = { sale: num(r[iSale]), list: num(r[iList]) };
+    for (const i of [iCode, iSku]) {
+      const code = i >= 0 ? String(r[i] || '').trim().toUpperCase() : '';
+      if (code) map.set(code, val);
+    }
+  }
+  return map;
+}
+
+// Gắn giá theo bảng giá vào danh sách sản phẩm (không sửa cache gốc)
+function withPrices(list, table) {
+  return list.map((p) => {
+    const variations = p.variations.map((v) => {
+      // Khớp theo mã vạch, không có mã vạch thì theo mã biến thể Pancake (cột SKU)
+      const row = (v.barcode && table.get(String(v.barcode).trim().toUpperCase())) || table.get(String(v.id).toUpperCase()) || null;
+      const price = row?.sale ?? v.basePrice;
+      const list = row?.list && price != null && row.list > price ? row.list : null;
+      return { ...v, price, listPrice: list };
+    });
+    const priced = variations.filter((v) => v.price != null);
+    const cheapest = priced.sort((a, b) => a.price - b.price)[0];
+    return { ...p, variations, minPrice: cheapest?.price ?? null, minListPrice: cheapest?.listPrice ?? null };
+  });
+}
+
+async function pricedProducts(env, ctx) {
+  const [list, table] = await Promise.all([allProducts(env, ctx), priceTable(env, ctx)]);
+  return withPrices(list, table);
+}
+
+// ---- kiểm tra dữ liệu khách gửi lên ----
+const PHONE = /^(0|\+84)\d{9}$/;
+const str = (x, max = 200) => (typeof x === 'string' ? x.trim().slice(0, max) : '');
+
+function checkCustomer(c = {}) {
+  const name = str(c.name, 80);
+  const phone = str(c.phone, 15).replace(/[\s.]/g, '');
+  if (!name) throw Object.assign(new Error('Thiếu họ tên'), { status: 400 });
+  if (!PHONE.test(phone)) throw Object.assign(new Error('Số điện thoại không hợp lệ'), { status: 400 });
+  return { name, phone, address: str(c.address, 300) };
+}
+
+function racketNote(r) {
+  if (!r) return '';
+  return `CĂNG VỢT: cước ${str(r.string, 60) || '?'}, ${Number(r.kg).toFixed(1)} kg`;
+}
+
+function printNote(p) {
+  if (!p) return '';
+  const lines = [`IN ÁO: ${str(p.template, 40)}`];
+  if (p.club) lines.push(`Tên CLB: ${str(p.club, 80)}`);
+  if (p.sponsor) lines.push(`Nhà tài trợ: ${str(p.sponsor, 80)}`);
+  if (p.players) lines.push(`Danh sách:\n${str(p.players, 2000)}`);
+  if (p.custom) lines.push(`Mô tả mẫu: ${str(p.custom, 500)}`);
+  lines.push('(Logo/ảnh mẫu: khách gửi qua Zalo OA)');
+  return lines.join('\n');
+}
+
+async function createOrder(env, body, ctx) {
+  const customer = checkCustomer(body.customer);
+  // Giá lấy lại ở server, không tin giá app gửi lên
+  const priceOf = new Map();
+  for (const p of await pricedProducts(env, ctx)) for (const v of p.variations) priceOf.set(String(v.id), v);
+  const items = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+  if (!items.length) throw Object.assign(new Error('Giỏ hàng trống'), { status: 400 });
+
+  const notes = ['[ĐƠN ZALO MINI APP]'];
+  const pancakeItems = items.map((it) => {
+    const qty = Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1));
+    const extra = [racketNote(it.racket), printNote(it.print)].filter(Boolean).join('\n');
+    if (extra) notes.push(`- ${str(it.name, 120)} x${qty}\n${extra}`);
+    const v = priceOf.get(String(it.variationId));
+    if (!v) throw Object.assign(new Error('Có sản phẩm không còn bán, vui lòng tải lại giỏ hàng'), { status: 400 });
+    const item = { variation_id: v.id, quantity: qty };
+    // Giá app thấp hơn giá Pancake: gửi phần giảm mỗi sản phẩm để đơn trên POS đúng số tiền
+    // (CẦN KIỂM TRA bằng 1 đơn thử: tên trường giảm giá theo tài liệu Pancake)
+    if (v.basePrice != null && v.price < v.basePrice) item.discount_each_product = v.basePrice - v.price;
+    return item;
+  });
+  const pickup = body.delivery === 'store';
+  notes.push(pickup ? 'Nhận tại cửa hàng' : 'Giao tận nơi');
+  notes.push(`Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`);
+  if (body.note) notes.push(`Ghi chú khách: ${str(body.note, 500)}`);
+
+  const order = {
+    bill_full_name: customer.name,
+    bill_phone_number: customer.phone,
+    shipping_address: pickup ? undefined : { full_name: customer.name, phone_number: customer.phone, address: customer.address },
+    items: pancakeItems,
+    note: notes.join('\n'),
+  };
+  const res = await pancake(env, '/orders', { method: 'POST', body: order });
+  return { ok: true, orderId: res.data?.id ?? res.id ?? null };
+}
+
+async function createBooking(env, body) {
+  const customer = checkCustomer(body.customer);
+  const service = body.service === 'shoe' ? 'THAY ĐẾ GIÀY' : 'CĂNG VỢT';
+  const lines = [`[ĐẶT LỊCH ZALO MINI APP] ${service}`, `Thời gian: ${str(body.time, 10)} ngày ${str(body.date, 20)}`];
+  if (body.service === 'racket') lines.push(`${racketNote(body.racket)}, ${parseInt(body.racket?.count, 10) || 1} vợt`);
+  if (body.service === 'shoe' && body.shoe?.desc) lines.push(`Mô tả: ${str(body.shoe.desc, 500)}`);
+  const order = {
+    bill_full_name: customer.name,
+    bill_phone_number: customer.phone,
+    items: env.SERVICE_VARIATION_ID ? [{ variation_id: env.SERVICE_VARIATION_ID, quantity: 1 }] : [],
+    note: lines.join('\n'),
+  };
+  const res = await pancake(env, '/orders', { method: 'POST', body: order });
+  return { ok: true, orderId: res.data?.id ?? res.id ?? null };
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const origin = request.headers.get('origin') || '';
+    const allow = env.ALLOWED_ORIGINS === '*' ? '*' : (ids(env.ALLOWED_ORIGINS).has(origin) ? origin : '');
+    const cors = { 'access-control-allow-origin': allow, 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'content-type' };
+    if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
+
+    const url = new URL(request.url);
+    const p = url.pathname;
+    try {
+      let res;
+      if (request.method === 'GET' && p === '/api/categories') {
+        res = await cached(request, env, ctx, async () => {
+          const d = await pancake(env, '/categories');
+          return flatCats(d.data || d.categories || []);
+        });
+      } else if (request.method === 'GET' && p === '/api/export.csv') {
+        // Danh sách biến thể từ Pancake cho Google Sheet: =IMPORTDATA("<địa chỉ>/api/export.csv")
+        const all = await allProducts(env, ctx);
+        const esc = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
+        const lines = [['Mã vạch', 'Tên sản phẩm', 'Phân loại', 'Giá Pancake', 'Danh mục', 'Mã biến thể Pancake'].map(esc).join(',')];
+        for (const x of all) for (const v of x.variations) {
+          lines.push([v.barcode || '', x.name, v.attrs.map((a) => a.value).join(' / '), v.basePrice ?? '', x.categories.map((c) => c.name).join(', '), v.id].map(esc).join(','));
+        }
+        res = new Response(lines.join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+      } else if (request.method === 'GET' && p === '/api/products') {
+        const all = await pricedProducts(env, ctx);
+        const cats = ids(url.searchParams.get('category')); // có thể nhiều id, cách nhau dấu phẩy
+        const q = plain(url.searchParams.get('q'));
+        const list = all.filter((x) => (!cats.size || x.categories.some((c) => cats.has(String(c.id)))) && (!q || plain(x.name).includes(q)));
+        res = json(list, 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
+      } else if (request.method === 'GET' && p.startsWith('/api/products/')) {
+        const id = decodeURIComponent(p.split('/').pop());
+        const all = await pricedProducts(env, ctx);
+        res = json(all.find((x) => String(x.id) === id) || null);
+      } else if (request.method === 'GET' && p.startsWith('/api/debug/') && env.DEBUG === '1') {
+        // Xem cấu trúc dữ liệu gốc để chỉnh code. Đã xoá giá nhập / giá vốn.
+        const strip = (o) => JSON.parse(JSON.stringify(o, (k, v) => (/(import|cost|wholesale|last_imported|api_key)/i.test(k) ? undefined : v)));
+        if (p === '/api/debug/categories') res = json(strip(await pancake(env, '/categories')));
+        else {
+          const d = await pancake(env, '/products/variations', { query: { page_size: 3 } });
+          const { data, ...meta } = d;
+          res = json(strip({ meta, sample: data }));
+        }
+      } else if (request.method === 'POST' && p === '/api/orders') {
+        res = json(await createOrder(env, await request.json(), ctx));
+      } else if (request.method === 'POST' && p === '/api/bookings') {
+        res = json(await createBooking(env, await request.json()));
+      } else {
+        res = json({ error: 'Không tìm thấy' }, 404);
+      }
+      const out = new Response(res.body, res);
+      for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
+      return out;
+    } catch (e) {
+      console.error(e.message, JSON.stringify(e.detail || {}).slice(0, 1000));
+      return json({ error: e.status ? e.message : 'Lỗi máy chủ, thử lại sau' }, e.status || 502, cors);
+    }
+  },
+};

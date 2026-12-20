@@ -1,0 +1,21 @@
+{
+  "app": {
+    "title": "Mạnh Hoàng Sport",
+    "headerTitle": "Mạnh Hoàng Sport",
+    "headerColor": "#C8201A",
+    "textColor": "white",
+    "leftButton": "back",
+    "statusBar": "normal",
+    "actionBarHidden": false,
+    "hideAndroidBottomNavigationBar": false,
+    "hideIOSSafeAreaBottom": false,
+    "statusBarColor": "#C8201A"
+  },
+  "listCSS": [
+    "assets/index-Dxm5PcVP.css"
+  ],
+  "listSyncJS": [
+    "assets/index.BorxWls8.module.js"
+  ],
+  "listAsyncJS": []
+}

@@ -1,0 +1,96 @@
+import React, { useState } from 'react';
+import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
+import { api, money } from '../api.js';
+import { useCart } from '../cart.jsx';
+
+export default function Cart() {
+  const cart = useCart();
+  const nav = useNavigate();
+  const { openSnackbar } = useSnackbar();
+  const [delivery, setDelivery] = useState('ship');
+  const [payment, setPayment] = useState('cod');
+  const [f, setF] = useState({ name: '', phone: '', address: '', note: '' });
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+
+  async function submit() {
+    if (!f.name.trim() || !f.phone.trim()) return openSnackbar({ text: 'Điền họ tên và số điện thoại', type: 'warning' });
+    if (delivery === 'ship' && !f.address.trim()) return openSnackbar({ text: 'Điền địa chỉ nhận hàng', type: 'warning' });
+    setBusy(true);
+    try {
+      await api.order({
+        customer: { name: f.name, phone: f.phone, address: f.address },
+        delivery, payment, note: f.note,
+        items: cart.items.map((i) => ({ variationId: i.variationId, name: `${i.name} ${i.attrsText}`, quantity: i.quantity, racket: i.racket, print: i.print })),
+      });
+      cart.clear();
+      openSnackbar({ text: 'Đặt hàng thành công! Shop sẽ liên hệ xác nhận qua Zalo.', type: 'success', duration: 4000 });
+      nav('/', { replace: true });
+    } catch (e) {
+      openSnackbar({ text: e.message, type: 'error' });
+    } finally { setBusy(false); }
+  }
+
+  if (!cart.items.length) return (
+    <Page className="page"><Header title="Giỏ hàng" showBackIcon={false} />
+      <div className="empty">Giỏ hàng trống<br /><br /><button className="btn" style={{ margin: '0 auto' }} onClick={() => nav('/category')}>Xem sản phẩm</button></div>
+    </Page>
+  );
+
+  return (
+    <Page className="page" style={{ paddingBottom: 96 }}>
+      <Header title={`Giỏ hàng (${cart.count})`} showBackIcon={false} />
+      <div className="pad" style={{ gap: 10, padding: '12px 16px' }}>
+        <div className="box">
+          {cart.items.map((i, idx) => (
+            <div key={i.key} style={{ display: 'flex', gap: 12, paddingTop: idx ? 12 : 0, borderTop: idx ? '1px solid #EEE' : 0 }}>
+              {i.image ? <img src={i.image} alt="" style={{ width: 72, height: 72, borderRadius: 10, objectFit: 'cover' }} /> : <div style={{ width: 72, height: 72, borderRadius: 10, background: '#ECEAE5' }} />}
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 14, fontWeight: 500 }}>{i.name}</span>
+                {i.attrsText && <span className="muted">{i.attrsText}</span>}
+                {i.racket && <span className="muted">Căng {i.racket.string}, {i.racket.kg.toFixed(1)} kg</span>}
+                {i.print && <span className="muted">In áo: {i.print.template}</span>}
+                <div className="between">
+                  <span className="price">{money(i.price)}</span>
+                  <div className="row" style={{ gap: 8 }}>
+                    <button className="step" style={{ width: 32, height: 32 }} onClick={() => cart.setQty(i.key, i.quantity - 1)} aria-label="Giảm">−</button>
+                    <b>{i.quantity}</b>
+                    <button className="step" style={{ width: 32, height: 32 }} onClick={() => cart.setQty(i.key, i.quantity + 1)} aria-label="Tăng">+</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="box">
+          <h2 className="h3">Nhận hàng</h2>
+          <div className="row">
+            <button className={`opt ${delivery === 'ship' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setDelivery('ship')}>Giao tận nơi</button>
+            <button className={`opt ${delivery === 'store' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setDelivery('store')}>Nhận tại cửa hàng</button>
+          </div>
+          <label className="lbl">Họ tên<input className="in" value={f.name} onChange={set('name')} placeholder="Nguyễn Văn A" /></label>
+          <label className="lbl">Số điện thoại<input className="in" type="tel" value={f.phone} onChange={set('phone')} placeholder="09xx xxx xxx" /></label>
+          {delivery === 'ship'
+            ? <label className="lbl">Địa chỉ nhận hàng<input className="in" value={f.address} onChange={set('address')} placeholder="Số nhà, đường, phường/xã" /></label>
+            : <span className="note">Nhận tại 192 đường 4A, Lê Hương · mở 7h–22h</span>}
+          <label className="lbl">Ghi chú<input className="in" value={f.note} onChange={set('note')} /></label>
+        </div>
+
+        <div className="box">
+          <h2 className="h3">Thanh toán</h2>
+          <div className="row">
+            <button className={`opt ${payment === 'cod' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('cod')}>Tiền mặt khi nhận</button>
+            <button className={`opt ${payment === 'bank' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('bank')}>Chuyển khoản</button>
+          </div>
+          <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tạm tính</span><span>{money(cart.total)}</span></div>
+          <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Phí giao hàng</span><span>{delivery === 'ship' ? 'Shop báo khi xác nhận' : 'Miễn phí'}</span></div>
+        </div>
+      </div>
+      <div className="bar">
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}><span className="muted">Tổng tiền hàng</span><span className="price" style={{ fontSize: 19, fontWeight: 800 }}>{money(cart.total)}</span></div>
+        <button className="btn big" style={{ padding: '0 28px' }} disabled={busy} onClick={submit}>{busy ? 'Đang gửi…' : 'Đặt hàng'}</button>
+      </div>
+    </Page>
+  );
+}

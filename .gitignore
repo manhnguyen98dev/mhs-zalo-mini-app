@@ -1,0 +1,14 @@
+node_modules/
+dist/
+www/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+
+# file lớn / tạm
+logo-goc.png
+logo-512.png
+*.zip

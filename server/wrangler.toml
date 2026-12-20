@@ -1,0 +1,26 @@
+name = "mhs-miniapp-api"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+PANCAKE_BASE = "https://pos.pages.fm/api/v1"
+SHOP_ID = "1022060096"
+# Danh mục Pancake (id, cách nhau dấu phẩy) để app biết hiện tuỳ chọn căng vợt / in áo.
+# Điền sau khi xem danh sách danh mục: GET /api/categories
+RACKET_CATEGORY_IDS = "1022059,922020590"
+SHIRT_CATEGORY_IDS = ""
+# (Tuỳ chọn) id biến thể "Dịch vụ căng vợt / thay đế" trên Pancake để tạo đơn đặt lịch
+SERVICE_VARIATION_ID = ""
+# Tên miền được gọi API (mini app). Để "*" khi chạy thử, siết lại khi chạy thật.
+ALLOWED_ORIGINS = "*"
+# Link CSV của tab "Giá Zalo" (Google Sheet > Tệp > Chia sẻ > Xuất bản lên web > chọn tab Giá Zalo > CSV).
+# Để trống = dùng giá Pancake.
+PRICE_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRnnfV2eTa_0UrARIP63BzDf3sCSxxC2tryd05tpt8QeH0mZ7R7zWkr9PA6NiJxTljxCy-PFi6toqWx/pub?gid=1220002&single=true&output=csv"
+CACHE_SECONDS = "300"
+# "1" = ẩn sản phẩm hết hàng theo tồn kho Pancake. Để "0" khi chưa nhập tồn kho.
+TRACK_STOCK = "0"
+
+[[secrets_store_secrets]]
+binding = "PANCAKE_API_KEY"
+store_id = "1ba8c02ec47546af90d98e9abcbe6041"
+secret_name = "PANCAKE_API_KEY"

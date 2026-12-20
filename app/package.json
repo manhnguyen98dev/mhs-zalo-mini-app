@@ -1,0 +1,23 @@
+{
+  "name": "mhs-zalo-mini-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "zmp start",
+    "deploy": "zmp deploy",
+    "build": "node scripts/sync-config.mjs pre && vite build && node scripts/sync-config.mjs post",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.26.0",
+    "zmp-sdk": "latest",
+    "zmp-ui": "latest"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "vite": "^5.4.0",
+    "zmp-vite-plugin": "latest"
+  }
+}
