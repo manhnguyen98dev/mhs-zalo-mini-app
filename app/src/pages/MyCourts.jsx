@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
 import { api, money } from '../api.js';
 import { useAuth } from '../auth.jsx';
+import { dm } from '../courtUtil.js';
 
 const FILTERS = [['upcoming', 'Sắp tới'], ['past', 'Đã chơi'], ['cancel', 'Đã huỷ']];
 const LABEL = { pending: ['Chờ xác nhận', '#8A5A00', '#FFF8E1'], confirmed: ['Đã xác nhận', '#1E7B34', '#E8F5EC'], cancelled: ['Đã huỷ', '#5A5A5A', '#ECEAE5'], expired: ['Hết hạn giữ sân', '#5A5A5A', '#ECEAE5'] };
@@ -41,12 +42,18 @@ export default function MyCourts() {
             <div key={b.code} className="box" style={{ gap: 8 }}>
               <div className="between"><b style={{ fontSize: 14 }}>{b.code}</b><span style={{ fontSize: 12, fontWeight: 600, padding: '3px 8px', borderRadius: 6, color: fg, background: bg }}>{waitingPay ? 'Chờ chuyển cọc' : l}</span></div>
               <span style={{ fontSize: 13 }}>{b.title}</span>
+              {b.kind === 'monthly' && b.status === 'confirmed' && (() => {
+                const last = b.slots.map((x) => x.date).sort().at(-1);
+                const daysLeft = Math.ceil((Date.parse(`${last}T00:00:00Z`) - Date.now()) / 864e5);
+                return <span className="note" style={{ fontSize: 12 }}>Buổi cuối {dm(last)}{daysLeft <= 7 ? ' · sắp hết hạn' : ''}. Bấm <b>Gia hạn</b> để giữ tiếp 4 tuần sau, cùng sân, cùng giờ.</span>;
+              })()}
               <div className="between">
                 <span className="price">{money(b.amount)}</span>
                 <div className="row" style={{ gap: 8 }}>
                   {waitingPay && <button className="btn" style={{ height: 36 }} onClick={() => nav(`/court-pay/${b.code}`)}>Chuyển cọc</button>}
                   {b.group === 'upcoming' && <button className="btn outline" style={{ height: 36 }} disabled={busy} onClick={() => cancel(b.code)}>Huỷ</button>}
-                  {b.group !== 'upcoming' && <button className="btn outline" style={{ height: 36 }} onClick={() => nav('/courts')}>Đặt lại</button>}
+                  {b.kind === 'monthly' && b.status === 'confirmed' && <button className="btn" style={{ height: 36 }} onClick={() => nav(`/courts?renew=${b.code}`)}>Gia hạn</button>}
+                  {b.group !== 'upcoming' && b.kind !== 'monthly' && <button className="btn outline" style={{ height: 36 }} onClick={() => nav('/courts')}>Đặt lại</button>}
                 </div>
               </div>
             </div>

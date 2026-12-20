@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
+import { Page, Header, useNavigate, useSnackbar, useLocation } from 'zmp-ui';
 import { api, money } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { useConfig } from '../config.jsx';
@@ -27,11 +27,30 @@ export default function Courts() {
 
   const c = data?.court || cfg.court;
   const step = c.step || 30;
-  const days = useMemo(() => Array.from({ length: 14 }, (_, i) => addDays(todayVN(), i)), []);
+  const baseDays = useMemo(() => Array.from({ length: 14 }, (_, i) => addDays(todayVN(), i)), []);
+  const days = baseDays.includes(date) ? baseDays : [...baseDays, date];
+  // Gia hạn lịch cố định: /courts?renew=<mã> -> điền sẵn 4 tuần tiếp theo (cùng sân, cùng giờ, cùng thứ)
+  const { search } = useLocation();
+  const [renewSel, setRenewSel] = useState(null);
+  useEffect(() => {
+    const code = new URLSearchParams(search).get('renew');
+    if (!code || !auth.loggedIn) return;
+    api.myCourts().then((d) => {
+      const b = d.items.find((x) => x.code === code);
+      if (!b) return;
+      const dates = b.slots.map((x) => x.date).sort();
+      setKind('monthly');
+      setWeekdays([...new Set(dates.map(dowOf))]);
+      setDate(addDays(dates[0], 28));
+      const s0 = b.slots[0];
+      setRenewSel(Object.fromEntries([...new Set(b.slots.map((x) => x.court))].map((ct) => [ct, { start: s0.start, end: s0.end }])));
+      setPart(Math.max(0, PARTS.findIndex(([, a, z]) => s0.start >= a * 60 && s0.start < z * 60)));
+    }).catch(() => {});
+  }, [search, auth.loggedIn]);
   const monthly = kind === 'monthly';
   const wdKey = monthly ? [...weekdays].sort().join(',') : '';
   const load = () => api.courts(date, wdKey).then(setData).catch((e) => openSnackbar({ text: e.message, type: 'error' }));
-  useEffect(() => { setSel({}); setData(null); load(); }, [date, wdKey]);
+  useEffect(() => { setSel(renewSel || {}); setData(null); load(); }, [date, wdKey, renewSel]);
   useEffect(() => { if (monthly && !weekdays.length) setWeekdays([dowOf(date)]); }, [monthly]);
   const minM = c.minMinutes || 60;
   const minText = minM % 60 === 0 ? `${minM / 60} giờ` : `${minM} phút`;
@@ -124,7 +143,7 @@ export default function Courts() {
                   onClick={() => setWeekdays((w) => (w.includes(d) ? w.filter((x) => x !== d) : [...w, d]))}>{DOW[d]}</button>
               ))}
             </div>
-            <span className="note">Giữ cùng sân, cùng giờ vào {weekdays.length ? [1, 2, 3, 4, 5, 6, 0].filter((d) => weekdays.includes(d)).map((d) => DOW[d]).join(', ') : '…'} hằng tuần trong 4 tuần, từ {dm(date)}{data?.dates ? ` (${data.dates.length} buổi)` : ''}. Ô xám là giờ đã có người đặt ở ít nhất 1 buổi.</span>
+            <span className="note">Giữ cùng sân, cùng giờ vào {weekdays.length ? [1, 2, 3, 4, 5, 6, 0].filter((d) => weekdays.includes(d)).map((d) => DOW[d]).join(', ') : '…'} hằng tuần trong 4 tuần, từ <b>{dm(date)}</b> đến <b>{dm(data?.dates?.at(-1) || addDays(date, 27))}</b>{data?.dates ? ` (${data.dates.length} buổi)` : ''}. Gần hết hạn, bạn vào Lịch sân bấm <b>Gia hạn</b> để giữ tiếp 4 tuần sau từ {dm(addDays(date, 28))}. Ô xám là giờ đã có người đặt ở ít nhất 1 buổi.</span>
           </div>
         )}
 
@@ -171,7 +190,7 @@ export default function Courts() {
         <div className="box">
           <h2 className="h3">Thanh toán</h2>
           <div className="grid2" style={{ gap: 8 }}>
-            <button className={`opt ${pay === 'deposit' ? 'on' : ''}`} onClick={() => setPay('deposit')}>Cọc {c.depositPct || 100}%{quote?.deposit != null && pay === 'deposit' ? <><br /><span className="muted">{money(quote.deposit)}</span></> : null}</button>
+            <button className={`opt ${pay === 'deposit' ? 'on' : ''}`} onClick={() => setPay('deposit')}>Cọc {c.depositPct || 100}%{quote?.amount != null ? <><br /><span className="muted">{money(Math.min(quote.amount, Math.ceil((quote.amount * (c.depositPct || 100)) / 100 / 1000) * 1000))}</span></> : null}</button>
             <button className={`opt ${pay === 'full' ? 'on' : ''}`} onClick={() => setPay('full')}>Chuyển full{quote?.amount != null ? <><br /><span className="muted">{money(quote.amount)}</span></> : null}</button>
           </div>
           <label className="lbl">Số điện thoại<input className="in" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="09xx xxx xxx" /></label>

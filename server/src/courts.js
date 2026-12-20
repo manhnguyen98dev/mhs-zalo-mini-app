@@ -86,7 +86,8 @@ function expand(c, body) {
     const end = parseInt(r.end, 10);
     const date = s(r.date, 10);
     if (!(court >= 1 && court <= c.count)) throw fail('Sân không hợp lệ');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date > maxDate) throw fail('Ngày không hợp lệ (đặt trước tối đa 30 ngày)');
+    const limit = kind === 'monthly' ? addDays(today, 45) : maxDate; // gia hạn cố định được đặt sớm hơn
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date > limit) throw fail(`Ngày không hợp lệ (đặt trước tối đa ${kind === 'monthly' ? 45 : 30} ngày)`);
     if (!(start >= c.open * 60 && end <= c.close * 60 && end > start) || start % c.step || end % c.step) throw fail('Giờ không hợp lệ');
     if (end - start < min) throw fail(`Mỗi buổi đặt tối thiểu ${min >= 60 && min % 60 === 0 ? `${min / 60} giờ` : `${min} phút`}`);
     const dates = kind === 'monthly' ? monthlyDates(date, weekdays).filter((d) => at(d, start) > Date.now()) : [date];
