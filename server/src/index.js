@@ -15,7 +15,7 @@
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
-import { parsePromos, applyPromo, recordUse, pancakeVouchers } from './promo.js';
+import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto } from './promo.js';
 import { handleCourts, notifyText, morningReport } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
@@ -242,6 +242,27 @@ export async function promos(env, ctx) {
   return [...sheet, ...pc.filter((v) => !sheet.some((x) => x.code === v.code))];
 }
 
+// Tính giảm giá cho giỏ: khuyến mãi tự động Pancake + mã khách nhập.
+// Khuyến mãi loại "không cộng dồn" (exclude) chỉ lấy 1 trong 2, phần nào giảm nhiều hơn.
+async function cartDiscounts(env, ctx, items, code, phone) {
+  const base = await cartBase(env, ctx, items);
+  const autos = await pancakeAutoPromos(env, { pancake, ctx, flatCats }).catch((e) => { console.error('Đọc khuyến mãi Pancake lỗi', e.message); return []; });
+  const { best, hint } = bestAuto(autos, base, autos.some((p) => p.sources.length) ? await orderSourceId(env, ctx) : null);
+  let promo = null; let promoError;
+  if (code) {
+    try { promo = await applyPromo(env, await promos(env, ctx), { code, scope: 'shop', subtotal: base.subtotal, phone, eligible: base.eligible }); }
+    catch (e) { if (!e.status) throw e; promoError = e.message; }
+  }
+  let auto = best;
+  let note;
+  if (auto && promo && auto.exclude) {
+    if (promo.discount >= auto.discount) { note = `${auto.name} không dùng chung với mã giảm giá, đã chọn mã vì giảm nhiều hơn`; auto = null; }
+    else { note = `Mã ${promo.code} không dùng chung với ${auto.name}, đã chọn khuyến mãi vì giảm nhiều hơn`; promo = null; }
+  }
+  const discount = Math.min(base.subtotal, (auto?.discount || 0) + (promo?.discount || 0));
+  return { subtotal: base.subtotal, auto, promo, promoError, note, hint, discount, total: base.subtotal - discount };
+}
+
 // Giỏ hàng -> tạm tính + hàm tính phần tiền thuộc các danh mục (cho mã giới hạn danh mục)
 async function cartBase(env, ctx, items) {
   const byId = new Map();
@@ -386,7 +407,10 @@ async function createOrder(env, body, ctx) {
     return item;
   });
   const subtotal = pancakeItems.reduce((a, it) => a + ((priceOf.get(String(it.variation_id))?.price || 0) * it.quantity), 0);
-  const promo = body.promo ? await applyPromo(env, await promos(env, ctx), { code: body.promo, scope: 'shop', subtotal, phone: customer.phone, eligible: (await cartBase(env, ctx, pancakeItems)).eligible }) : null;
+  const disc = await cartDiscounts(env, ctx, pancakeItems, body.promo, customer.phone);
+  if (body.promo && disc.promoError) throw Object.assign(new Error(disc.promoError), { status: 400 });
+  const { promo, auto } = disc;
+  if (auto) notes.push(`Khuyến mãi "${auto.name}": -${auto.discount.toLocaleString('vi-VN')}đ`);
   if (promo) notes.push(`Mã giảm giá ${promo.code}: -${promo.discount.toLocaleString('vi-VN')}đ`);
   const pickup = body.delivery === 'store';
   notes.push(pickup ? 'Nhận tại cửa hàng' : 'Giao tận nơi');
@@ -400,7 +424,7 @@ async function createOrder(env, body, ctx) {
     items: pancakeItems,
     note: notes.join('\n'),
   };
-  if (promo?.discount) order.total_discount = promo.discount;
+  if (disc.discount) order.total_discount = disc.discount;
   const source = await orderSourceId(env, ctx);
   let res;
   if (source != null) {
@@ -409,18 +433,19 @@ async function createOrder(env, body, ctx) {
   }
   if (!res) res = await pancake(env, '/orders', { method: 'POST', body: order });
   const orderId = res.data?.id ?? res.id ?? null;
-  const total = subtotal - (promo?.discount || 0);
+  const total = subtotal - disc.discount;
   if (promo) ctx.waitUntil(recordUse(env, promo, customer.phone, `O${orderId ?? Date.now()}`));
   ctx.waitUntil(notifyText(env, [
     `🛒 ĐƠN MỚI TỪ ZALO MINI APP${orderId ? ` · #${orderId}` : ''}`,
     `Khách: ${customer.name} · ${customer.phone}`,
     ...items.map((it) => `• ${str(it.name, 120)} x${Math.max(1, parseInt(it.quantity, 10) || 1)}${it.racket ? ` (căng ${str(it.racket.string, 60)} ${Number(it.racket.kg).toFixed(1)}kg)` : ''}${it.print ? ' (in áo)' : ''}`),
+    auto ? `KM ${auto.name}: -${auto.discount.toLocaleString('vi-VN')}đ` : '',
     promo ? `Mã ${promo.code}: -${promo.discount.toLocaleString('vi-VN')}đ` : '',
     `Tạm tính: ${total.toLocaleString('vi-VN')}đ · ${pickup ? 'Nhận tại cửa hàng' : `Giao: ${customer.address}`}`,
     `Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`,
     body.note ? `Ghi chú: ${str(body.note, 300)}` : '',
   ].filter(Boolean).join('\n')));
-  return { ok: true, orderId, total, discount: promo?.discount || 0 };
+  return { ok: true, orderId, total, discount: disc.discount };
 }
 
 async function createBooking(env, body, ctx) {
@@ -473,6 +498,12 @@ export default {
           lines.push([v.barcode || '', x.name, v.attrs.map((a) => a.value).join(' / '), v.basePrice ?? '', x.categories.map((c) => c.name).join(', '), v.id].map(esc).join(','));
         }
         res = new Response(lines.join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+      } else if (request.method === 'POST' && p === '/api/cart/quote') {
+        // Giỏ hàng: tạm tính, khuyến mãi tự động, mã giảm giá, câu nhắc mua thêm
+        const b = await request.json();
+        const uid = await sessionUser(env, request);
+        const phone = uid && env.DB ? (await env.DB.prepare('SELECT phone FROM users WHERE id = ?').bind(uid).first().catch(() => null))?.phone : '';
+        res = json(await cartDiscounts(env, ctx, b.items, b.code, phone || String(b.phone || '').replace(/[\s.]/g, '')), 200, { 'cache-control': 'no-store' });
       } else if (request.method === 'POST' && p === '/api/promo/check') {
         // Xem trước mã ở giỏ hàng; số tiền thật tính lại khi tạo đơn
         const b = await request.json();

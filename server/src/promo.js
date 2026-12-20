@@ -121,3 +121,60 @@ export async function recordUse(env, promo, phone, ref) {
     .bind(promo.code, phone || '', String(ref), promo.discount, Date.now()).run()
     .catch((e) => console.error('Lưu lượt dùng mã lỗi', e.message));
 }
+
+// ---- Khuyến mãi tự động theo giá trị đơn trên Pancake (promotion_advance, type discount_by_order_price) ----
+// level_order_prices: [{ discount, is_percent, max_discount_by_percent, order_price_min, order_price_max }]
+// coupon_info.category_ids (is_categories): chỉ tính các sản phẩm thuộc danh mục đó. promotion_classify 'exclude' = không cộng dồn.
+// Bỏ qua khuyến mãi gắn nhóm/hạng khách (app không biết khách thuộc nhóm nào).
+export async function pancakeAutoPromos(env, deps) {
+  const key = new Request('https://cache.local/pancake-auto-promos-v1');
+  const hit = await caches.default.match(key);
+  let list;
+  if (hit) list = await hit.json();
+  else {
+    const d = await deps.pancake(env, '/promotion_advance', { query: { page_size: 100 } });
+    const cats = deps.flatCats((await deps.pancake(env, '/categories').catch(() => ({}))).data || []);
+    const below = (id) => { const out = [String(id)]; for (const c of cats) if (String(c.parentId) === String(id)) out.push(...below(c.id)); return out; };
+    const ts = (x) => (x ? Date.parse(/Z|[+-]\d\d:?\d\d$/.test(x) ? x : `${x}Z`) : null);
+    list = (d.data || []).filter((p) => p.type === 'discount_by_order_price' && p.is_activated && !p.is_removed
+      && !(p.customer_tags || []).length && !(p.customer_level_ids || []).length && (p.level_order_prices || []).length)
+      .map((p) => {
+        const ci = p.coupon_info || {};
+        return {
+          id: p.id, name: p.name || 'Khuyến mãi', exclude: p.promotion_classify === 'exclude',
+          fromTs: ts(p.start_time), toTs: ts(p.end_time), sources: (p.order_sources || []).map(String),
+          categories: ci.is_categories && (ci.category_ids || []).length ? [...new Set(ci.category_ids.flatMap(below))] : null,
+          levels: p.level_order_prices.map((l) => ({ min: Number(l.order_price_min) || 0, max: Number(l.order_price_max) || 0, discount: Number(l.discount) || 0, percent: !!l.is_percent, cap: Number(l.max_discount_by_percent) || 0 }))
+            .filter((l) => l.discount > 0).sort((a, b) => a.min - b.min),
+        };
+      }).filter((p) => p.levels.length);
+    deps.ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(list), { headers: { 'cache-control': 'max-age=120' } })));
+  }
+  return list.map((p) => ({ ...p, categories: p.categories ? new Set(p.categories) : null }));
+}
+
+const levelText = (l) => (l.percent ? `giảm ${l.discount}%${l.cap ? ` (tối đa ${vnd(l.cap)})` : ''}` : `giảm ${vnd(l.discount)}`);
+
+// Chọn khuyến mãi tự động có lợi nhất cho giỏ. base = { subtotal, eligible(cats) }
+// Trả { best: { id, name, discount, exclude, label } | null, hint: câu nhắc mua thêm | null }
+export function bestAuto(list, base, sourceId) {
+  const now = Date.now();
+  let best = null; let hint = null;
+  for (const p of list) {
+    if ((p.fromTs && now < p.fromTs) || (p.toTs && now > p.toTs)) continue;
+    if (p.sources.length && (sourceId == null || !p.sources.includes(String(sourceId)))) continue;
+    const amt = p.categories ? base.eligible(p.categories) : base.subtotal;
+    const lv = p.levels.filter((l) => amt >= l.min && (!l.max || amt <= l.max)).pop();
+    if (lv) {
+      let discount = lv.percent ? Math.floor((amt * lv.discount) / 100 / 1000) * 1000 : lv.discount;
+      if (lv.percent && lv.cap) discount = Math.min(discount, lv.cap);
+      discount = Math.min(discount, amt);
+      if (discount > 0 && (!best || discount > best.discount)) best = { id: p.id, name: p.name, discount, exclude: p.exclude, label: `${p.name}: đơn từ ${vnd(lv.min)} ${levelText(lv)}` };
+    }
+    const next = p.levels.find((l) => l.min > amt);
+    if (next && amt > 0 && (!hint || next.min - amt < hint.need)) {
+      hint = { need: next.min - amt, text: `Mua thêm ${vnd(next.min - amt)}${p.categories ? ' (hàng trong chương trình)' : ''} để được ${levelText(next)}` };
+    }
+  }
+  return { best, hint: hint?.text || null };
+}

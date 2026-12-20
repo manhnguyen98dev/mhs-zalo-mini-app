@@ -41,6 +41,7 @@ export const api = {
   myOrders: (page = 1) => req(`/api/me/orders?page=${page}`),
   // Đặt sân
   courts: (date, weekdays) => req(`/api/courts?date=${date}${weekdays ? `&weekdays=${weekdays}` : ''}`),
+  cartQuote: (body) => req('/api/cart/quote', { method: 'POST', body: JSON.stringify(body) }),
   promoCheck: (body) => req('/api/promo/check', { method: 'POST', body: JSON.stringify(body) }),
   courtQuote: (body) => req('/api/courts/quote', { method: 'POST', body: JSON.stringify(body) }),
   courtBook: (body) => req('/api/courts/book', { method: 'POST', body: JSON.stringify(body) }),

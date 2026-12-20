@@ -15,14 +15,15 @@ export default function Cart() {
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const auth = useAuth();
-  const [promo, setPromo] = useState(null);
-  const [promoErr, setPromoErr] = useState('');
-  const checkPromo = (code) => api.promoCheck({ code, scope: 'shop', subtotal: cart.total, phone: f.phone, items: cart.items.map((i) => ({ variationId: i.variationId, quantity: i.quantity })) })
-    .then((p) => { setPromo(p); setPromoErr(''); return p; })
-    .catch((e) => { setPromo(null); setPromoErr(e.message); });
-  // Giỏ đổi thì tính lại mã (đơn tối thiểu, % giảm)
-  useEffect(() => { if (promo) checkPromo(promo.code); }, [cart.total]);
-  const discount = promo?.discount || 0;
+  // Máy chủ tính khuyến mãi tự động (Pancake) + mã giảm giá cho giỏ hiện tại
+  const [code, setCode] = useState('');
+  const [q, setQ] = useState(null);
+  const itemsKey = JSON.stringify(cart.items.map((i) => [i.variationId, i.quantity]));
+  const loadQuote = (c) => api.cartQuote({ code: c || undefined, phone: f.phone, items: cart.items.map((i) => ({ variationId: i.variationId, quantity: i.quantity })) })
+    .then(setQ).catch(() => setQ(null));
+  useEffect(() => { if (cart.items.length) loadQuote(code); }, [itemsKey, code]);
+  const promo = q?.promo || null;
+  const discount = q?.discount || 0;
   const grand = Math.max(0, cart.total - discount);
   // Điền sẵn từ địa chỉ mặc định / tài khoản Zalo (chỉ điền ô còn trống)
   const fill = (a) => setF((x) => ({ ...x, name: a.name || x.name, phone: a.phone || x.phone, address: a.address || x.address }));
@@ -86,6 +87,7 @@ export default function Cart() {
           ))}
         </div>
 
+        {q?.hint && <div className="note">🎁 {q.hint}</div>}
         <div className="box">
           <h2 className="h3">Nhận hàng</h2>
           <div className="row">
@@ -111,9 +113,11 @@ export default function Cart() {
             <button className={`opt ${payment === 'cod' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('cod')}>Tiền mặt khi nhận</button>
             <button className={`opt ${payment === 'bank' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('bank')}>Chuyển khoản</button>
           </div>
-          <PromoBox applied={promo} error={promoErr} onApply={checkPromo} onClear={() => { setPromo(null); setPromoErr(''); }} />
+          <PromoBox applied={promo} error={code && q?.promoError} onApply={async (c) => setCode(c)} onClear={() => setCode('')} />
+          {q?.note && <span className="muted" style={{ fontSize: 12 }}>{q.note}</span>}
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tạm tính</span><span>{money(cart.total)}</span></div>
-          {discount > 0 && <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Mã {promo.code}</span><span style={{ color: 'var(--red)' }}>−{money(discount)}</span></div>}
+          {q?.auto && <div className="between" style={{ fontSize: 14, gap: 8 }}><span className="muted" style={{ fontSize: 14 }}>🎁 {q.auto.name}</span><span style={{ color: 'var(--red)', whiteSpace: 'nowrap' }}>−{money(q.auto.discount)}</span></div>}
+          {promo && <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Mã {promo.code}</span><span style={{ color: 'var(--red)' }}>−{money(promo.discount)}</span></div>}
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Phí giao hàng</span><span>{delivery === 'ship' ? 'Shop báo khi xác nhận' : 'Miễn phí'}</span></div>
         </div>
       </div>
