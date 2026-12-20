@@ -377,8 +377,20 @@ export default {
         const all = await pricedProducts(env, ctx);
         const cats = ids(url.searchParams.get('category')); // có thể nhiều id, cách nhau dấu phẩy
         const q = plain(url.searchParams.get('q'));
-        const list = all.filter((x) => (!cats.size || x.categories.some((c) => cats.has(String(c.id)))) && (!q || plain(x.name).includes(q)));
-        res = json(list, 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
+        const kind = url.searchParams.get('kind');
+        const inStock = url.searchParams.get('instock') === '1';
+        let list = all.filter((x) => (!cats.size || x.categories.some((c) => cats.has(String(c.id)))) && (!q || plain(x.name).includes(q))
+          && (!kind || x.kind === kind) && (!inStock || x.inStock));
+        const sort = url.searchParams.get('sort');
+        if (sort === 'asc' || sort === 'desc') list = [...list].sort((a, b) => ((a.minPrice ?? 1e12) - (b.minPrice ?? 1e12)) * (sort === 'asc' ? 1 : -1));
+        // Trang danh sách chỉ cần dữ liệu để vẽ thẻ sản phẩm; chi tiết biến thể lấy ở /api/products/:id
+        const size = Math.min(60, Math.max(1, parseInt(url.searchParams.get('size'), 10) || 20));
+        const pages = Math.max(1, Math.ceil(list.length / size));
+        const page = Math.min(pages, Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1));
+        const items = list.slice((page - 1) * size, page * size).map((x) => ({
+          id: x.id, name: x.name, kind: x.kind, image: x.image, minPrice: x.minPrice, minListPrice: x.minListPrice, inStock: x.inStock,
+        }));
+        res = json({ items, total: list.length, page, pages }, 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
       } else if (request.method === 'GET' && p.startsWith('/api/products/')) {
         const id = decodeURIComponent(p.split('/').pop());
         const all = await pricedProducts(env, ctx);

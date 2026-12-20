@@ -13,10 +13,15 @@ async function req(path, opts = {}) {
 export const api = {
   config: () => req('/api/config'),
   categories: () => req('/api/categories'),
-  products: ({ category, q, page } = {}) => {
+  // Trả về { items, total, page, pages }
+  products: ({ category, q, page, size, kind, sort, instock } = {}) => {
     const p = new URLSearchParams();
     if (category) p.set('category', category);
     if (q) p.set('q', q);
+    if (kind) p.set('kind', kind);
+    if (sort) p.set('sort', sort);
+    if (instock) p.set('instock', '1');
+    if (size) p.set('size', size);
     if (page) p.set('page', page);
     return req(`/api/products?${p}`);
   },

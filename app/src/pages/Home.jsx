@@ -12,7 +12,7 @@ export default function Home() {
   const [err, setErr] = useState('');
 
   useEffect(() => {
-    api.products().then((xs) => setFeatured(xs.filter((p) => p.inStock).slice(0, 6))).catch((e) => setErr(e.message));
+    api.products({ instock: true, size: 6 }).then((d) => setFeatured(d.items)).catch((e) => setErr(e.message));
   }, []);
 
   const search = (e) => { e.preventDefault(); nav(`/category?q=${encodeURIComponent(q)}`); };
