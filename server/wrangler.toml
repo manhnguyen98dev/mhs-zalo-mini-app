@@ -16,6 +16,8 @@ ALLOWED_ORIGINS = "*"
 # Link CSV của tab "Giá Zalo" (Google Sheet > Tệp > Chia sẻ > Xuất bản lên web > chọn tab Giá Zalo > CSV).
 # Để trống = dùng giá Pancake.
 PRICE_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRnnfV2eTa_0UrARIP63BzDf3sCSxxC2tryd05tpt8QeH0mZ7R7zWkr9PA6NiJxTljxCy-PFi6toqWx/pub?gid=1220002&single=true&output=csv"
+# Link CSV của tab "Cài đặt app" (cước, danh mục, banner, mẫu in, giờ lấy...). Để trống = dùng mặc định trong code.
+CONFIG_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRnnfV2eTa_0UrARIP63BzDf3sCSxxC2tryd05tpt8QeH0mZ7R7zWkr9PA6NiJxTljxCy-PFi6toqWx/pub?gid=1220003&single=true&output=csv"
 CACHE_SECONDS = "300"
 # "1" = ẩn sản phẩm hết hàng theo tồn kho Pancake. Để "0" khi chưa nhập tồn kho.
 TRACK_STOCK = "0"

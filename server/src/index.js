@@ -209,6 +209,62 @@ async function pricedProducts(env, ctx) {
   return withPrices(list, table);
 }
 
+// ---- Cài đặt app từ Google Sheet (tab "Cài đặt app" xuất bản dạng CSV) ----
+// Cột: Mục | Tên | Giá trị | Tuỳ chọn | Ghi chú. Mục nào trống hoặc lỗi thì app dùng giá trị mặc định trong code.
+async function appConfig(env, ctx) {
+  if (!env.CONFIG_CSV_URL) return {};
+  const key = new Request('https://cache.local/app-config-v1');
+  const hit = await caches.default.match(key);
+  let text;
+  if (hit) text = await hit.text();
+  else {
+    const r = await fetch(env.CONFIG_CSV_URL, { redirect: 'follow' });
+    if (!r.ok) { console.error('Không đọc được Cài đặt app', r.status); return {}; }
+    text = await r.text();
+    if (/^\s*</.test(text)) { console.error('Cài đặt app chưa xuất bản dạng CSV'); return {}; }
+    ctx.waitUntil(caches.default.put(key, new Response(text, { headers: { 'cache-control': `max-age=${env.CACHE_SECONDS || 300}` } })));
+  }
+  const rows = parseCSV(text).slice(1).map((r) => r.map((c) => String(c || '').trim()));
+  const by = (m) => rows.filter((r) => plain(r[0]) === plain(m) && r[1]);
+  const pick = (m, name) => by(m).find((r) => plain(r[1]) === plain(name))?.[2] || undefined;
+  const slug = (x) => plain(x).replace(/[^a-z0-9]+/g, '-');
+  const cfg = {};
+
+  let phone = (pick('Cửa hàng', 'Hotline') || '').replace(/[^\d+]/g, '');
+  if (/^\d{9}$/.test(phone)) phone = '0' + phone; // Sheet hay bỏ số 0 đầu
+  const shop = {
+    name: pick('Cửa hàng', 'Tên shop'), address: pick('Cửa hàng', 'Địa chỉ'), hours: pick('Cửa hàng', 'Giờ mở cửa'),
+    phone: phone || undefined, phoneText: phone ? phone.replace(/^(\d{4})(\d{3})(\d+)$/, '$1.$2.$3') : undefined,
+    zaloOA: pick('Cửa hàng', 'Zalo OA ID'),
+  };
+  cfg.shop = shop;
+  cfg.banner = { tag: pick('Banner', 'Nhãn'), title: pick('Banner', 'Tiêu đề'), sub: pick('Banner', 'Dòng phụ'), button: pick('Banner', 'Nút') };
+  cfg.shirtBanner = { title: pick('Banner áo', 'Tiêu đề'), sub: pick('Banner áo', 'Dòng phụ') };
+  const free = num(pick('Áo', 'Miễn phí in từ (số áo)'));
+  if (free) cfg.freePrintMin = free;
+
+  const sports = by('Môn').map((r) => ({ key: slug(r[1]), label: r[1], q: r[2] || r[1].toLowerCase() }));
+  if (sports.length) cfg.sports = sports;
+  const chips = by('Danh mục').map((r) => {
+    const cat = r[3].replace(/[^\d,]/g, '');
+    return cat ? { key: slug(r[1]), label: r[1], cat } : { key: slug(r[1]), label: r[1], q: r[2] || r[1].toLowerCase() };
+  });
+  if (chips.length) cfg.categoryChips = chips;
+  const strings = by('Cước').map((r) => r[1]);
+  if (strings.length) cfg.strings = strings;
+  const kg = by('Mức căng').map((r) => Math.round(parseFloat(r[1].replace(',', '.')) * 10)).filter((n) => n >= 80 && n <= 140);
+  if (kg.length) cfg.kgPresets = kg;
+  const tpls = by('Mẫu in').map((r, i) => {
+    const o = plain(r[3]);
+    const custom = o.includes('mo ta');
+    return { id: custom ? 0 : i + 1, label: r[1], desc: r[2], number: o.includes('so'), club: o.includes('clb'), sponsor: o.includes('tai tro'), custom };
+  });
+  if (tpls.length) cfg.printTemplates = tpls;
+  const times = by('Giờ lấy').map((r) => r[1]);
+  if (times.length) cfg.pickupTimes = times;
+  return cfg;
+}
+
 // ---- kiểm tra dữ liệu khách gửi lên ----
 const PHONE = /^(0|\+84)\d{9}$/;
 const str = (x, max = 200) => (typeof x === 'string' ? x.trim().slice(0, max) : '');
@@ -315,6 +371,8 @@ export default {
           lines.push([v.barcode || '', x.name, v.attrs.map((a) => a.value).join(' / '), v.basePrice ?? '', x.categories.map((c) => c.name).join(', '), v.id].map(esc).join(','));
         }
         res = new Response(lines.join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+      } else if (request.method === 'GET' && p === '/api/config') {
+        res = json(await appConfig(env, ctx), 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
       } else if (request.method === 'GET' && p === '/api/products') {
         const all = await pricedProducts(env, ctx);
         const cats = ids(url.searchParams.get('category')); // có thể nhiều id, cách nhau dấu phẩy

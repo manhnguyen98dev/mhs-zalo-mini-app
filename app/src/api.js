@@ -11,6 +11,7 @@ async function req(path, opts = {}) {
 }
 
 export const api = {
+  config: () => req('/api/config'),
   categories: () => req('/api/categories'),
   products: ({ category, q, page } = {}) => {
     const p = new URLSearchParams();

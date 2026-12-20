@@ -1,6 +1,7 @@
 import React from 'react';
 import { App, ZMPRouter, AnimationRoutes, Route, SnackbarProvider } from 'zmp-ui';
 import { CartProvider } from './cart.jsx';
+import { ConfigProvider } from './config.jsx';
 import BottomNav from './components/BottomNav.jsx';
 import Home from './pages/Home.jsx';
 import Category from './pages/Category.jsx';
@@ -12,6 +13,7 @@ export default function AppRoot() {
   return (
     <App>
       <SnackbarProvider>
+        <ConfigProvider>
         <CartProvider>
           <ZMPRouter>
             <AnimationRoutes>
@@ -24,6 +26,7 @@ export default function AppRoot() {
             <BottomNav />
           </ZMPRouter>
         </CartProvider>
+        </ConfigProvider>
       </SnackbarProvider>
     </App>
   );

@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Page, useNavigate } from 'zmp-ui';
-import { api, SHOP, SPORTS } from '../api.js';
+import { api } from '../api.js';
+import { useConfig } from '../config.jsx';
 import ProductCard from '../components/ProductCard.jsx';
 
 export default function Home() {
   const nav = useNavigate();
+  const { shop: SHOP, sports: SPORTS, banner, shirtBanner } = useConfig();
   const [q, setQ] = useState('');
   const [featured, setFeatured] = useState(null);
   const [err, setErr] = useState('');
@@ -33,10 +35,10 @@ export default function Home() {
 
       <div className="pad">
         <button className="hero" onClick={() => nav('/booking')}>
-          <span className="tag">DỊCH VỤ TẠI CỬA HÀNG</span>
-          <span style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.25 }}>Căng vợt lấy liền,<br />chuẩn số kg bạn chọn</span>
-          <span style={{ fontSize: 13, color: '#D6D6D6' }}>Đặt lịch trước, tới nơi lấy ngay không phải chờ</span>
-          <span className="btn" style={{ alignSelf: 'flex-start', marginTop: 6 }}>Đặt lịch căng vợt</span>
+          <span className="tag">{banner.tag}</span>
+          <span style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.25 }}>{banner.title}</span>
+          <span style={{ fontSize: 13, color: '#D6D6D6' }}>{banner.sub}</span>
+          <span className="btn" style={{ alignSelf: 'flex-start', marginTop: 6 }}>{banner.button}</span>
         </button>
 
         <div className="box" style={{ background: 'transparent', padding: 0 }}>
@@ -48,10 +50,10 @@ export default function Home() {
           </div>
         </div>
 
-        <button className="hero" style={{ background: 'var(--yellow)', color: 'var(--ink)', flexDirection: 'row', alignItems: 'center', padding: 16 }} onClick={() => nav('/category?kind=shirt&label=' + encodeURIComponent('Áo đội, áo CLB'))}>
+        <button className="hero" style={{ background: 'var(--yellow)', color: 'var(--ink)', flexDirection: 'row', alignItems: 'center', padding: 16 }} onClick={() => nav('/category?kind=shirt&label=' + encodeURIComponent(shirtBanner.title))}>
           <span style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
-            <span style={{ fontWeight: 800, fontSize: 15 }}>Áo đội, áo CLB</span>
-            <span style={{ fontSize: 12, fontWeight: 500 }}>Mua từ 10 áo miễn phí in logo đội</span>
+            <span style={{ fontWeight: 800, fontSize: 15 }}>{shirtBanner.title}</span>
+            <span style={{ fontSize: 12, fontWeight: 500 }}>{shirtBanner.sub}</span>
           </span>
           <span style={{ fontSize: 22, fontWeight: 700 }} aria-hidden="true">›</span>
         </button>
@@ -67,7 +69,9 @@ export default function Home() {
           <h2 className="h3">Cửa hàng</h2>
           <span style={{ fontSize: 13, lineHeight: 1.5 }}>{SHOP.address}<br />Zalo / Hotline: {SHOP.phoneText}</span>
           <div className="grid2">
-            <a className="btn" href={`tel:${SHOP.phone}`}>Gọi shop</a>
+            {SHOP.zaloOA
+              ? <a className="btn" href={`https://zalo.me/${SHOP.zaloOA}`}>Chat Zalo</a>
+              : <a className="btn" href={`tel:${SHOP.phone}`}>Gọi shop</a>}
             <a className="btn outline" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(SHOP.address)}`}>Chỉ đường</a>
           </div>
         </div>

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Page, Header, useLocation } from 'zmp-ui';
-import { api, CATEGORY_CHIPS } from '../api.js';
+import { api } from '../api.js';
+import { useConfig } from '../config.jsx';
 import ProductCard from '../components/ProductCard.jsx';
 
 export default function Category() {
+  const { categoryChips: CATEGORY_CHIPS } = useConfig();
   const { search } = useLocation();
   const params = useMemo(() => new URLSearchParams(search), [search]);
   const [chip, setChip] = useState(null); // một mục trong CATEGORY_CHIPS

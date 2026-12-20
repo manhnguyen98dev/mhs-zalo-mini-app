@@ -1,10 +1,11 @@
 import React from 'react';
+import { useConfig } from '../config.jsx';
 
 // Chọn mức căng: lưu theo đơn vị 0.1 kg (số nguyên) để tránh lỗi số thập phân.
 const MIN = 80, MAX = 140, STEP = 2;
-const PRESETS = [96, 100, 104, 108, 112];
 
 export default function KgPicker({ value, onChange }) {
+  const { kgPresets: PRESETS } = useConfig();
   const set = (v) => onChange(Math.max(MIN, Math.min(MAX, v)));
   const big = { width: 56, height: 56, borderRadius: 12, border: '1px solid #DDD', background: '#fff', fontSize: 24, fontWeight: 600, cursor: 'pointer' };
   return (

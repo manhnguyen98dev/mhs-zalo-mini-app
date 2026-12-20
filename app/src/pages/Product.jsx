@@ -1,22 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Page, Header, useParams, useNavigate, useSnackbar } from 'zmp-ui';
-import { api, money, STRINGS } from '../api.js';
+import { api, money } from '../api.js';
+import { useConfig } from '../config.jsx';
 import { useCart } from '../cart.jsx';
 import KgPicker from '../components/KgPicker.jsx';
 
 const isSize = (n) => /size|cỡ|kích/i.test(n);
 const attrsText = (v) => v.attrs.map((a) => a.value).join(' · ');
 
-const PRINT_TEMPLATES = [
-  { id: 1, label: 'Mẫu 1', desc: 'Logo ngực · Tên · Số áo · Tên CLB', number: true, club: true },
-  { id: 2, label: 'Mẫu 2', desc: 'Logo ngực · Tên · Số áo · Tên CLB · Nhà tài trợ giữa ngực', number: true, club: true, sponsor: true },
-  { id: 3, label: 'Mẫu 3', desc: 'Logo ngực · Tên · Tên CLB', number: false, club: true },
-  { id: 0, label: 'Mẫu khác', desc: 'Tự mô tả hoặc gửi ảnh mẫu qua Zalo', custom: true },
-];
-const FREE_PRINT_MIN = 10;
 
 export default function Product() {
   const { id } = useParams();
+  const { strings: STRINGS, printTemplates: PRINT_TEMPLATES, freePrintMin: FREE_PRINT_MIN } = useConfig();
   const nav = useNavigate();
   const cart = useCart();
   const { openSnackbar } = useSnackbar();
@@ -26,10 +21,11 @@ export default function Product() {
   const [qty, setQty] = useState(1);
   const [sizeQty, setSizeQty] = useState({}); // áo: { [variationId]: n }
   const [strung, setStrung] = useState(true);
-  const [str, setStr] = useState(STRINGS[0]);
+  const [strPick, setStr] = useState('');
+  const str = STRINGS.includes(strPick) ? strPick : STRINGS[0];
   const [kg, setKg] = useState(100);
   const [print, setPrint] = useState(false);
-  const [tpl, setTpl] = useState(1);
+  const [tplPick, setTpl] = useState(null);
   const [club, setClub] = useState('');
   const [sponsor, setSponsor] = useState('');
   const [players, setPlayers] = useState('');
@@ -50,7 +46,8 @@ export default function Product() {
   const chosen = !isShirt && p ? p.variations.find((v) => attrs.every((a) => v.attrs.find((x) => x.name === a.name)?.value === pick[a.name])) : null;
   const shirtRows = isShirt && p ? p.variations.filter((v) => matches(v, pickAttrs.map((a) => a.name))) : [];
   const shirtTotal = shirtRows.reduce((s, v) => s + (sizeQty[v.id] || 0), 0);
-  const T = PRINT_TEMPLATES.find((t) => t.id === tpl);
+  const T = PRINT_TEMPLATES.find((t) => t.id === tplPick) || PRINT_TEMPLATES[0];
+  const tpl = T.id;
 
   function add(goCart) {
     if (isShirt) {

@@ -1,20 +1,23 @@
 import React, { useState } from 'react';
 import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
-import { api, STRINGS } from '../api.js';
+import { api } from '../api.js';
+import { useConfig } from '../config.jsx';
 import KgPicker from '../components/KgPicker.jsx';
 
-const TIMES = ['8h', '10h', '14h', '16h', '17h', '18h', '19h', '20h'];
 const today = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 
 export default function Booking() {
   const nav = useNavigate();
+  const { strings: STRINGS, pickupTimes: TIMES } = useConfig();
   const { openSnackbar } = useSnackbar();
   const [svc, setSvc] = useState('racket');
-  const [str, setStr] = useState(STRINGS[0]);
+  const [strPick, setStr] = useState('');
   const [kg, setKg] = useState(100);
   const [count, setCount] = useState(1);
   const [desc, setDesc] = useState('');
-  const [time, setTime] = useState('18h');
+  const [timePick, setTime] = useState('18h');
+  const str = strPick === 'Mang cước theo' || STRINGS.includes(strPick) ? strPick : STRINGS[0];
+  const time = TIMES.includes(timePick) ? timePick : TIMES[Math.floor(TIMES.length / 2)];
   const [date, setDate] = useState(today());
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
