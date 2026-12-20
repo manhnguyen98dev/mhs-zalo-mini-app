@@ -15,7 +15,7 @@
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
-import { handleCourts } from './courts.js';
+import { handleCourts, notifyText, morningReport } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
@@ -374,10 +374,20 @@ async function createOrder(env, body, ctx) {
     catch (e) { console.error('Tạo đơn kèm nguồn lỗi, thử lại không kèm nguồn', JSON.stringify(e.detail || {}).slice(0, 300)); }
   }
   if (!res) res = await pancake(env, '/orders', { method: 'POST', body: order });
-  return { ok: true, orderId: res.data?.id ?? res.id ?? null };
+  const orderId = res.data?.id ?? res.id ?? null;
+  const total = pancakeItems.reduce((a, it) => a + ((priceOf.get(String(it.variation_id))?.price || 0) * it.quantity), 0);
+  ctx.waitUntil(notifyText(env, [
+    `🛒 ĐƠN MỚI TỪ ZALO MINI APP${orderId ? ` · #${orderId}` : ''}`,
+    `Khách: ${customer.name} · ${customer.phone}`,
+    ...items.map((it) => `• ${str(it.name, 120)} x${Math.max(1, parseInt(it.quantity, 10) || 1)}${it.racket ? ` (căng ${str(it.racket.string, 60)} ${Number(it.racket.kg).toFixed(1)}kg)` : ''}${it.print ? ' (in áo)' : ''}`),
+    `Tạm tính: ${total.toLocaleString('vi-VN')}đ · ${pickup ? 'Nhận tại cửa hàng' : `Giao: ${customer.address}`}`,
+    `Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`,
+    body.note ? `Ghi chú: ${str(body.note, 300)}` : '',
+  ].filter(Boolean).join('\n')));
+  return { ok: true, orderId };
 }
 
-async function createBooking(env, body) {
+async function createBooking(env, body, ctx) {
   const customer = checkCustomer(body.customer);
   const service = body.service === 'shoe' ? 'THAY ĐẾ GIÀY' : 'CĂNG VỢT';
   const lines = [`[ĐẶT LỊCH ZALO MINI APP] ${service}`, `Thời gian: ${str(body.time, 10)} ngày ${str(body.date, 20)}`];
@@ -390,10 +400,16 @@ async function createBooking(env, body) {
     note: lines.join('\n'),
   };
   const res = await pancake(env, '/orders', { method: 'POST', body: order });
-  return { ok: true, orderId: res.data?.id ?? res.id ?? null };
+  const orderId = res.data?.id ?? res.id ?? null;
+  ctx.waitUntil(notifyText(env, [`🧵 ${lines[0].replace('[ĐẶT LỊCH ZALO MINI APP] ', 'ĐẶT LỊCH ')}${orderId ? ` · #${orderId}` : ''}`, ...lines.slice(1), `Khách: ${customer.name} · ${customer.phone}`].join('\n')));
+  return { ok: true, orderId };
 }
 
 export default {
+  // Cron (wrangler.toml [triggers]): 6h sáng giờ VN gửi lịch sân hôm nay vào nhóm Telegram
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(morningReport(env).catch((e) => console.error('Báo lịch sáng lỗi', e.message)));
+  },
   async fetch(request, env, ctx) {
     const origin = request.headers.get('origin') || '';
     const allow = env.ALLOWED_ORIGINS === '*' ? '*' : (ids(env.ALLOWED_ORIGINS).has(origin) ? origin : '');
@@ -460,7 +476,7 @@ export default {
       } else if (request.method === 'POST' && p === '/api/orders') {
         res = json(await createOrder(env, await request.json(), ctx));
       } else if (request.method === 'POST' && p === '/api/bookings') {
-        res = json(await createBooking(env, await request.json()));
+        res = json(await createBooking(env, await request.json(), ctx));
       } else {
         res = json({ error: 'Không tìm thấy' }, 404);
       }

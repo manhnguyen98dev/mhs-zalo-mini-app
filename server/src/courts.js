@@ -194,6 +194,7 @@ async function tgSecret(env) {
   return [...new Uint8Array(h)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 async function staffChat(env) {
+  if (!env.DB) return null;
   const r = await db(env).prepare("SELECT value FROM settings WHERE key = 'telegram_chat'").first();
   return r?.value || null;
 }
@@ -366,4 +367,39 @@ export async function handleCourts(request, env, url, deps) {
     return json({ ok: true });
   }
   return undefined;
+}
+
+// Gửi 1 tin vào nhóm nhân viên (dùng cho đơn hàng / đặt lịch dịch vụ). Lỗi thì bỏ qua, không ảnh hưởng đơn.
+export async function notifyText(env, text) {
+  try {
+    const chat = await staffChat(env);
+    if (chat) await tg(env, 'sendMessage', { chat_id: chat, text: String(text).slice(0, 4000), disable_web_page_preview: true });
+  } catch (e) { console.error('Báo Telegram lỗi', e.message); }
+}
+
+// Chạy mỗi sáng (cron): lịch sân hôm nay + lịch cố định sắp hết hạn để nhắc khách gia hạn
+export async function morningReport(env) {
+  const chat = await staffChat(env);
+  if (!chat) return;
+  const today = todayVN();
+  const D = db(env);
+  const { results } = await D.prepare(
+    `SELECT * FROM court_bookings WHERE date = ? AND (status = 'confirmed' OR (status = 'pending' AND paid_at IS NOT NULL)) ORDER BY court, start_min`,
+  ).bind(today).all();
+  const lines = [`📅 LỊCH SÂN HÔM NAY · ${DOW[dow(today)]} ${dm(today)}`];
+  const courts = [...new Set([1, 2, ...results.map((r) => r.court)])].sort();
+  for (const ct of courts) {
+    const rs = results.filter((r) => r.court === ct);
+    lines.push('', `Sân ${ct}${rs.length ? '' : ': trống cả ngày'}`);
+    for (const r of rs) lines.push(`• ${hm(r.start_min)}–${hm(r.end_min)} ${r.name} ${r.phone}${r.kind === 'monthly' ? ' (cố định)' : ''}${r.status === 'pending' ? ' ⏳ chưa xác nhận cọc' : ''}`);
+  }
+  // Lịch cố định có buổi cuối trong 3 ngày tới
+  const { results: ending } = await D.prepare(
+    `SELECT code, name, phone, MAX(date) AS last FROM court_bookings WHERE kind = 'monthly' AND status = 'confirmed' GROUP BY code HAVING last >= ? AND last <= ?`,
+  ).bind(today, addDays(today, 3)).all();
+  if (ending.length) {
+    lines.push('', '🔁 Lịch cố định sắp hết, nhắc khách bấm Gia hạn trong app:');
+    for (const e of ending) lines.push(`• ${e.code} ${e.name} ${e.phone} · buổi cuối ${dm(e.last)}`);
+  }
+  await tg(env, 'sendMessage', { chat_id: chat, text: lines.join('\n') });
 }
