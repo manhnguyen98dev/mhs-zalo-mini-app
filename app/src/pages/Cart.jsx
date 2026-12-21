@@ -68,9 +68,12 @@ export default function Cart() {
         <div className="box">
           {cart.items.map((i, idx) => (
             <div key={i.key} style={{ display: 'flex', gap: 12, paddingTop: idx ? 12 : 0, borderTop: idx ? '1px solid #EEE' : 0 }}>
-              {i.image ? <img src={i.image} alt="" style={{ width: 72, height: 72, borderRadius: 10, objectFit: 'cover' }} /> : <div style={{ width: 72, height: 72, borderRadius: 10, background: '#ECEAE5' }} />}
+              {/* bấm ảnh / tên để mở lại trang sản phẩm */}
+              <button onClick={() => i.productId && nav(`/product/${i.productId}`)} aria-label={`Xem ${i.name}`} style={{ border: 0, padding: 0, background: 'none', flex: 'none', cursor: 'pointer' }}>
+                {i.image ? <img src={i.image} alt="" style={{ width: 72, height: 72, borderRadius: 10, objectFit: 'cover', display: 'block' }} /> : <div style={{ width: 72, height: 72, borderRadius: 10, background: '#ECEAE5' }} />}
+              </button>
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 14, fontWeight: 500 }}>{i.name}</span>
+                <span style={{ fontSize: 14, fontWeight: 500, cursor: 'pointer' }} onClick={() => i.productId && nav(`/product/${i.productId}`)}>{i.name}</span>
                 {i.attrsText && <span className="muted">{i.attrsText}</span>}
                 {i.racket && <span className="muted">Căng {i.racket.string}, {i.racket.kg.toFixed(1)} kg</span>}
                 {i.print && <span className="muted">In áo: {i.print.template}</span>}
