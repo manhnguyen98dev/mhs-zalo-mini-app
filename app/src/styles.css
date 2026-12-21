@@ -4,6 +4,8 @@ body{margin:0;font-family:'Be Vietnam Pro',sans-serif;color:var(--ink);backgroun
 button,input,select,textarea{font:inherit}
 a{color:var(--red);text-decoration:none}
 .page{background:var(--bg);min-height:100vh;padding-bottom:88px}
+/* Header zmp-ui cố định ở trên: chừa chỗ để nội dung đầu trang không bị che */
+.zaui-header + *{margin-top:44px}
 .pad{padding:16px;display:flex;flex-direction:column;gap:20px}
 .box{background:#fff;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:12px}
 .sec{background:#fff;margin-top:8px;padding:16px;display:flex;flex-direction:column;gap:12px}
