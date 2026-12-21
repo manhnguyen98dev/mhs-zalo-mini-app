@@ -215,7 +215,7 @@ async function pricedProducts(env, ctx) {
     pancakeProductPromos(env, { pancake, ctx, flatCats }).catch((e) => { console.error('Đọc giảm giá sản phẩm Pancake lỗi', e.message); return []; })]);
   const priced = withPrices(list, table);
   if (!rules.length) return priced;
-  return withProductPromos(priced, rules, rules.some((r) => r.sources.length) ? await orderSourceId(env, ctx) : null);
+  return withProductPromos(priced, rules, rules.some((r) => r.sources.length) ? await orderSourceMatch(env, ctx) : []);
 }
 
 // ---- Cài đặt app từ Google Sheet (tab "Cài đặt app" xuất bản dạng CSV) ----
@@ -250,7 +250,7 @@ export async function promos(env, ctx) {
 async function cartDiscounts(env, ctx, items, code, phone) {
   const base = await cartBase(env, ctx, items);
   const autos = await pancakeAutoPromos(env, { pancake, ctx, flatCats }).catch((e) => { console.error('Đọc khuyến mãi Pancake lỗi', e.message); return []; });
-  const { best, hint } = bestAuto(autos, base, autos.some((p) => p.sources.length) ? await orderSourceId(env, ctx) : null);
+  const { best, hint } = bestAuto(autos, base, autos.some((p) => p.sources.length) ? await orderSourceMatch(env, ctx) : []);
   let promo = null; let promoError;
   if (code) {
     try { promo = await applyPromo(env, await promos(env, ctx), { code, scope: 'shop', subtotal: base.subtotal, phone, eligible: base.eligible }); }
@@ -379,21 +379,26 @@ function printNote(p) {
 }
 
 // Nguồn đơn "Zalo Mini App" trên Pancake: tìm id theo tên (ORDER_SOURCE_NAME), cache 1 giờ. Không thấy thì bỏ qua.
-export async function orderSourceId(env, ctx) {
+async function orderSourceInfo(env, ctx) {
   const name = plain(env.ORDER_SOURCE_NAME || 'Zalo Mini App');
-  const key = new Request('https://cache.local/order-source-v1');
+  const key = new Request('https://cache.local/order-source-v2');
   const hit = await caches.default.match(key);
-  if (hit) return (await hit.json()).id;
-  let id = null;
+  if (hit) return hit.json();
+  let info = { id: null, parents: [] };
   try {
     const d = await pancake(env, '/order_source');
     const list = d.data || d.order_sources || [];
-    const flat = list.flatMap((x) => [x, ...(x.children || x.sub_sources || [])]);
-    id = flat.find((x) => plain(x.name ?? x.title) === name)?.id ?? null;
+    // nguồn con nằm trong nguồn cha (vd "Zalo Mini App" thuộc "Zalo"): nhớ cả nguồn cha
+    const flat = list.flatMap((x) => [{ ...x, parent: x.parent_id ?? null }, ...(x.children || x.sub_sources || []).map((c) => ({ ...c, parent: c.parent_id ?? x.id }))]);
+    const me = flat.find((x) => plain(x.name ?? x.title) === name);
+    if (me) info = { id: me.id, parents: me.parent != null ? [me.parent] : [] };
   } catch (e) { console.error('Không đọc được nguồn đơn', e.message); }
-  if (id != null) ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify({ id }), { headers: { 'cache-control': 'max-age=3600' } })));
-  return id;
+  if (info.id != null) ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(info), { headers: { 'cache-control': 'max-age=3600' } })));
+  return info;
 }
+export async function orderSourceId(env, ctx) { return (await orderSourceInfo(env, ctx)).id; }
+// Các mã nguồn coi là "đơn từ app" khi khuyến mãi Pancake giới hạn nguồn đơn (nguồn app + nguồn cha)
+async function orderSourceMatch(env, ctx) { const i = await orderSourceInfo(env, ctx); return i.id == null ? [] : [i.id, ...i.parents].map(String); }
 
 async function createOrder(env, body, ctx) {
   const customer = checkCustomer(body.customer);

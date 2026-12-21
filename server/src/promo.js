@@ -175,12 +175,15 @@ const levelText = (l) => (l.percent ? `giảm ${l.discount}%${l.cap ? ` (tối �
 
 // Chọn khuyến mãi tự động có lợi nhất cho giỏ. base = { subtotal, eligible(cats) }
 // Trả { best: { id, name, discount, exclude, label } | null, hint: câu nhắc mua thêm | null }
+// sourceId: 1 mã hoặc danh sách mã (nguồn app + nguồn cha)
+const srcHit = (sources, ids) => [].concat(ids ?? []).some((x) => sources.includes(String(x)));
+
 export function bestAuto(list, base, sourceId) {
   const now = Date.now();
   let best = null; let hint = null;
   for (const p of list) {
     if ((p.fromTs && now < p.fromTs) || (p.toTs && now > p.toTs)) continue;
-    if (p.sources.length && (sourceId == null || !p.sources.includes(String(sourceId)))) continue;
+    if (p.sources.length && !srcHit(p.sources, sourceId)) continue;
     const amt = p.categories ? base.eligible(p.categories) : base.subtotal;
     const lv = p.levels.filter((l) => amt >= l.min && (!l.max || amt <= l.max)).pop();
     if (lv) {
@@ -230,7 +233,7 @@ export async function pancakeProductPromos(env, deps) {
 // Áp giá sale vào danh sách sản phẩm (đã có giá app). Lấy giá thấp nhất giữa giá app và giá sale Pancake.
 export function withProductPromos(products, rules, sourceId) {
   if (!rules.length) return products;
-  const usable = rules.filter((r) => !r.sources.length || (sourceId != null && r.sources.includes(String(sourceId))));
+  const usable = rules.filter((r) => !r.sources.length || srcHit(r.sources, sourceId));
   if (!usable.length) return products;
   return products.map((p) => {
     const pcats = p.categories.map((c) => String(c.id));
