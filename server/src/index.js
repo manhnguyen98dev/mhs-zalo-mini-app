@@ -108,6 +108,25 @@ function groupProducts(variations, env) {
   });
 }
 
+// Cache kiểu "dùng bản cũ, làm mới ngầm": quá hạn thì vẫn trả ngay bản đang có (giữ tối đa 1 ngày)
+// và tải bản mới ở nền, để khách không phải chờ Pancake / Google Sheet (Zalo yêu cầu app tải dưới 10 giây)
+async function swr(ctx, name, freshSec, produce) {
+  const key = new Request(`https://cache.local/${name}`);
+  const refresh = async () => {
+    const value = await produce();
+    if (value != null) await caches.default.put(key, new Response(JSON.stringify(value), { headers: { 'cache-control': 'max-age=86400', 'x-at': String(Date.now()) } }));
+    return value;
+  };
+  const hit = await caches.default.match(key);
+  if (hit) {
+    const at = Number(hit.headers.get('x-at')) || 0;
+    const value = await hit.json();
+    if (Date.now() - at > freshSec * 1000) ctx.waitUntil(refresh().catch((e) => console.error('Làm mới cache lỗi', name, e.message)));
+    return value;
+  }
+  return refresh();
+}
+
 async function cached(request, env, ctx, produce) {
   const cache = caches.default;
   const hit = await cache.match(request);
@@ -141,12 +160,7 @@ async function allVariations(env, query) {
 
 // Toàn bộ sản phẩm, cache chung một chỗ để tìm kiếm / lọc danh mục làm ở server
 export async function allProducts(env, ctx) {
-  const key = new Request('https://cache.local/all-products-v3');
-  const hit = await caches.default.match(key);
-  if (hit) return hit.json();
-  const list = groupProducts(await allVariations(env, {}), env);
-  ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(list), { headers: { 'cache-control': `max-age=${env.CACHE_SECONDS || 300}` } })));
-  return list;
+  return swr(ctx, 'all-products-v4', Number(env.CACHE_SECONDS || 300), async () => groupProducts(await allVariations(env, {}), env));
 }
 
 // ---- Bảng giá từ Google Sheet (tab "Giá Zalo" xuất bản dạng CSV) ----
@@ -168,16 +182,12 @@ const num = (x) => { const n = parseInt(String(x || '').replace(/[^\d]/g, ''), 1
 
 async function priceTable(env, ctx) {
   if (!env.PRICE_CSV_URL) return new Map();
-  const key = new Request('https://cache.local/price-table-v1');
-  const hit = await caches.default.match(key);
-  let text;
-  if (hit) text = await hit.text();
-  else {
+  const text = await swr(ctx, 'price-table-v2', Number(env.CACHE_SECONDS || 300), async () => {
     const r = await fetch(env.PRICE_CSV_URL, { redirect: 'follow' });
-    if (!r.ok) { console.error('Không đọc được bảng giá', r.status); return new Map(); }
-    text = await r.text();
-    ctx.waitUntil(caches.default.put(key, new Response(text, { headers: { 'cache-control': `max-age=${env.CACHE_SECONDS || 300}` } })));
-  }
+    if (!r.ok) { console.error('Không đọc được bảng giá', r.status); return null; }
+    return r.text();
+  });
+  if (text == null) return new Map();
   const rows = parseCSV(text);
   const head = (rows.shift() || []).map(plain);
   const iCode = head.findIndex((h) => h.includes('ma vach'));
@@ -223,17 +233,14 @@ async function pricedProducts(env, ctx) {
 // Cột: Mục | Tên | Giá trị | Tuỳ chọn | Ghi chú. Mục nào trống hoặc lỗi thì app dùng giá trị mặc định trong code.
 async function configRows(env, ctx) {
   if (!env.CONFIG_CSV_URL) return [];
-  const key = new Request('https://cache.local/app-config-v1');
-  const hit = await caches.default.match(key);
-  let text;
-  if (hit) text = await hit.text();
-  else {
+  const text = await swr(ctx, 'app-config-v2', Number(env.CACHE_SECONDS || 300), async () => {
     const r = await fetch(env.CONFIG_CSV_URL, { redirect: 'follow' });
-    if (!r.ok) { console.error('Không đọc được Cài đặt app', r.status); return []; }
-    text = await r.text();
-    if (/^\s*</.test(text)) { console.error('Cài đặt app chưa xuất bản dạng CSV'); return []; }
-    ctx.waitUntil(caches.default.put(key, new Response(text, { headers: { 'cache-control': `max-age=${env.CACHE_SECONDS || 300}` } })));
-  }
+    if (!r.ok) { console.error('Không đọc được Cài đặt app', r.status); return null; }
+    const s = await r.text();
+    if (/^\s*</.test(s)) { console.error('Cài đặt app chưa xuất bản dạng CSV'); return null; }
+    return s;
+  });
+  if (text == null) return [];
   return parseCSV(text).slice(1).map((r) => r.map((c) => String(c || '').trim()));
 }
 
