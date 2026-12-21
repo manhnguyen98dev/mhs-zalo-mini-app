@@ -3,6 +3,7 @@ import { App, ZMPRouter, AnimationRoutes, Route, SnackbarProvider } from 'zmp-ui
 import { CartProvider } from './cart.jsx';
 import { ConfigProvider } from './config.jsx';
 import { AuthProvider } from './auth.jsx';
+import Policy from './pages/Policy.jsx';
 import BottomNav from './components/BottomNav.jsx';
 import Home from './pages/Home.jsx';
 import Category from './pages/Category.jsx';
@@ -36,6 +37,7 @@ export default function AppRoot() {
               <Route path="/courts" element={<Courts />} />
               <Route path="/court-pay/:code" element={<CourtPay />} />
               <Route path="/my-courts" element={<MyCourts />} />
+              <Route path="/policy" element={<Policy />} />
             </AnimationRoutes>
             <BottomNav />
           </ZMPRouter>

@@ -128,6 +128,7 @@ export default function Cart() {
           {q?.auto && <div className="between" style={{ fontSize: 14, gap: 8 }}><span className="muted" style={{ fontSize: 14 }}>🎁 {q.auto.name}</span><span style={{ color: 'var(--red)', whiteSpace: 'nowrap' }}>−{money(q.auto.discount)}</span></div>}
           {promo && <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Mã {promo.code}</span><span style={{ color: 'var(--red)' }}>−{money(promo.discount)}</span></div>}
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Phí giao hàng</span><span>{delivery === 'ship' ? 'Shop báo khi xác nhận' : 'Miễn phí'}</span></div>
+          <span className="muted" style={{ fontSize: 12 }}>Bấm Đặt hàng là bạn đồng ý với <span style={{ color: 'var(--red)', textDecoration: 'underline' }} onClick={() => nav('/policy')}>Chính sách & Điều khoản</span> của shop.</span>
         </div>
       </div>
       {/* đặt trên thanh menu dưới (giỏ hàng là 1 tab nên menu vẫn hiện) */}

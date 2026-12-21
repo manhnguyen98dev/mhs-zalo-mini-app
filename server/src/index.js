@@ -302,6 +302,8 @@ export async function appConfig(env, ctx) {
     name: pick('Cửa hàng', 'Tên shop'), address: pick('Cửa hàng', 'Địa chỉ'), hours: pick('Cửa hàng', 'Giờ mở cửa'),
     phone: phone || undefined, phoneText: phone ? phone.replace(/^(\d{4})(\d{3})(\d+)$/, '$1.$2.$3') : undefined,
     zaloOA: pick('Cửa hàng', 'Zalo OA ID'),
+    // Trang Chính sách & Điều khoản (Zalo yêu cầu ghi rõ đơn vị kinh doanh)
+    company: pick('Cửa hàng', 'Đơn vị kinh doanh'), taxId: pick('Cửa hàng', 'Mã số thuế'), email: pick('Cửa hàng', 'Email'),
   };
   cfg.shop = shop;
   cfg.banner = { tag: pick('Banner', 'Nhãn'), title: pick('Banner', 'Tiêu đề'), sub: pick('Banner', 'Dòng phụ'), button: pick('Banner', 'Nút') };

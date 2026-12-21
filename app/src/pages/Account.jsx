@@ -39,6 +39,7 @@ export default function Account() {
         </div>
         <div className="box" style={{ gap: 0, paddingTop: 2, paddingBottom: 2 }}>
           <Row title="Chat với shop" sub="Hỏi giá căng vợt, in áo, tư vấn" onClick={chat} />
+          <Row title="Chính sách & Điều khoản" onClick={() => nav('/policy')} />
         </div>
       </div>
     </Page>
@@ -65,6 +66,7 @@ export default function Account() {
           <Row title="Lịch sân của tôi" sub="Đặt sân cầu lông, xem lịch đã đặt" onClick={() => nav('/my-courts')} />
           <Row title="Đặt lịch căng vợt / thay đế" onClick={() => nav('/booking', { animate: false })} />
           <Row title="Chat với shop" onClick={chat} />
+          <Row title="Chính sách & Điều khoản" onClick={() => nav('/policy')} />
         </div>
         <button className="btn outline" onClick={auth.logout}>Đăng xuất</button>
       </div>
