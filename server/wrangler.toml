@@ -2,9 +2,10 @@ name = "mhs-miniapp-api"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
-# 23:00 UTC = 6:00 sáng giờ Việt Nam: gửi lịch sân hôm nay vào nhóm Telegram
+# 23:00 UTC = 6:00 sáng giờ Việt Nam: gửi lịch sân hôm nay vào nhóm Telegram (thứ Hai thêm báo cáo tuần)
+# */15: nhắc nhân viên lượt sân sắp tới giờ chơi
 [triggers]
-crons = ["0 23 * * *"]
+crons = ["0 23 * * *", "*/15 * * * *"]
 
 [vars]
 PANCAKE_BASE = "https://pos.pages.fm/api/v1"

@@ -356,6 +356,11 @@ async function telegramWebhook(env, update, origin, deps) {
     const link = `${origin}/admin#t=${await adminToken(env)}`;
     return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: `🗂 Trang quản lý lịch sân (dùng được 7 ngày, gõ /quanly để lấy link mới):\n${link}`, disable_web_page_preview: true });
   }
+  if (msg?.text && /^\/baocao/.test(msg.text) && msg.chat) {
+    if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới xem được báo cáo.' });
+    await tg(env, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' });
+    return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: (await reportCommand(env, deps, msg.text)).slice(0, 4000) });
+  }
   const cb = update.callback_query;
   if (!cb?.data) return;
   const chat = await staffChat(env);
@@ -559,4 +564,144 @@ export async function morningReport(env) {
     for (const e of ending) lines.push(`• ${e.code} ${e.name} ${e.phone} · buổi cuối ${dm(e.last)}`);
   }
   await tg(env, 'sendMessage', { chat_id: chat, text: lines.join('\n') });
+}
+
+// ---- Nhắc lịch sân: cron 15 phút/lần, báo nhóm nhân viên các lượt bắt đầu trong ~45 phút tới ----
+export async function courtReminders(env) {
+  if (!env.DB || !(await staffChat(env))) return;
+  const D = db(env);
+  const today = todayVN();
+  const now = new Date(Date.now() + VN);
+  const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const { results } = await D.prepare(
+    `SELECT * FROM court_bookings WHERE date = ? AND start_min > ? AND start_min <= ? AND reminded = 0 AND user_id != 'staff-block'
+     AND (status = 'confirmed' OR (status = 'pending' AND paid_at IS NOT NULL)) ORDER BY start_min, court`,
+  ).bind(today, nowMin, nowMin + 45).all();
+  if (!results.length) return;
+  const byCode = new Map();
+  for (const r of results) byCode.set(r.code, [...(byCode.get(r.code) || []), r]);
+  const lines = ['⏰ SẮP TỚI GIỜ CHƠI'];
+  for (const rs of byCode.values()) {
+    const f = rs[0];
+    const where = rs.map((r) => `Sân ${r.court} ${hm(r.start_min)}–${hm(r.end_min)}`).join(', ');
+    let money;
+    if (f.user_id === 'staff') money = 'đặt tại quầy';
+    else if (f.status === 'pending') money = '⏳ chưa xác nhận tiền chuyển';
+    else if (f.kind === 'monthly') money = 'lịch cố định';
+    else if (f.pay === 'full' || f.deposit >= f.amount) money = 'đã chuyển đủ';
+    else money = `đã cọc ${vnd(f.deposit)}, còn thu ${vnd(f.amount - f.deposit)}`;
+    lines.push(`• ${where} · ${f.name} ${f.phone} · ${money}`);
+  }
+  await notifyText(env, lines.join('\n'));
+  await D.batch(results.map((r) => D.prepare('UPDATE court_bookings SET reminded = 1 WHERE id = ?').bind(r.id)));
+}
+
+// ---- Báo cáo bán hàng + sân cho nhóm nhân viên (thứ Hai 6h, hoặc gõ /baocao) ----
+const CANCELLED = new Set([4, 5, 6, 7, 15]);
+const pkTime = (x) => Date.parse(/Z$|[+-]\d\d:?\d\d$/.test(String(x)) ? x : `${x}Z`); // Pancake trả giờ UTC không kèm Z
+const pct = (a, b) => (b ? ` (${a >= b ? '+' : ''}${Math.round(((a - b) / b) * 100)}%)` : '');
+
+// Đơn hàng tạo từ app trong khoảng ngày (giờ VN, tính cả 2 đầu). Nhận diện bằng ghi chú "[ĐƠN ZALO MINI APP]".
+async function appOrders(env, deps, from, to) {
+  const t0 = at(from, 0); const t1 = at(addDays(to, 1), 0);
+  const out = [];
+  for (let page = 1; page <= 30; page++) {
+    const d = await deps.pancake(env, '/orders', { query: { page_size: 100, page_number: page, updateStatus: 'inserted_at', startDateTime: Math.floor(t0 / 1000), endDateTime: Math.floor(t1 / 1000) } });
+    const list = d.data || [];
+    let older = false;
+    for (const o of list) {
+      const t = pkTime(o.inserted_at);
+      if (t < t0) { older = true; continue; }
+      if (t < t1 && String(o.note || '').includes('[ĐƠN ZALO MINI APP]')) out.push(o);
+    }
+    if (older || list.length < 100 || page >= (d.total_pages || 1)) break;
+  }
+  return out;
+}
+
+async function periodStats(env, deps, c, from, to) {
+  const D = db(env);
+  const st = { orders: null, rev: 0, cancelled: 0, done: 0, top: [], courtMin: 0, courtRev: 0, perCourt: {}, codes: 0, staffCodes: 0, hours: {}, newUsers: 0, promos: [] };
+  try {
+    const orders = await appOrders(env, deps, from, to);
+    const ok = orders.filter((o) => !CANCELLED.has(o.status));
+    st.orders = ok.length;
+    st.cancelled = orders.length - ok.length;
+    st.done = ok.filter((o) => [3, 16].includes(o.status)).length;
+    st.rev = ok.reduce((a, o) => a + (Number(o.total_price_after_sub_discount ?? o.total_price) || 0), 0);
+    const qty = new Map();
+    for (const o of ok) for (const it of o.items || []) {
+      const name = it.variation_info?.name || it.name || '';
+      if (name) qty.set(name, (qty.get(name) || 0) + (Number(it.quantity) || 0));
+    }
+    st.top = [...qty].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  } catch (e) { st.orderError = e.message; }
+  const { results } = await D.prepare(
+    `SELECT * FROM court_bookings WHERE date >= ? AND date <= ? AND status = 'confirmed' AND user_id != 'staff-block'`,
+  ).bind(from, to).all();
+  const codes = new Map();
+  for (const r of results) {
+    const m = r.end_min - r.start_min;
+    st.courtMin += m;
+    st.courtRev += rowPrice(c, r);
+    st.perCourt[r.court] = (st.perCourt[r.court] || 0) + m;
+    for (let h = Math.floor(r.start_min / 60); h * 60 < r.end_min; h++) st.hours[h] = (st.hours[h] || 0) + 1;
+    codes.set(r.code, r.user_id);
+  }
+  st.codes = codes.size;
+  st.staffCodes = [...codes.values()].filter((u) => String(u).startsWith('staff')).length;
+  const u = await D.prepare('SELECT COUNT(*) AS n FROM users WHERE created_at >= ? AND created_at < ?').bind(at(from, 0), at(addDays(to, 1), 0)).first();
+  st.newUsers = u?.n || 0;
+  const { results: pr } = await D.prepare('SELECT code, COUNT(*) AS n, SUM(amount) AS total FROM promo_uses WHERE created_at >= ? AND created_at < ? GROUP BY code ORDER BY n DESC')
+    .bind(at(from, 0), at(addDays(to, 1), 0)).all();
+  st.promos = pr;
+  return st;
+}
+
+export async function salesReport(env, deps, from, to, title) {
+  const c = (await deps.appConfig(env, deps.ctx)).court;
+  const days = Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1;
+  const pFrom = addDays(from, -days); const pTo = addDays(from, -1);
+  const [a, b] = await Promise.all([periodStats(env, deps, c, from, to), periodStats(env, deps, c, pFrom, pTo)]);
+  const L = [`📊 ${title} · ${dm(from)}–${dm(to)}`, `(so với ${dm(pFrom)}–${dm(pTo)})`, '', '🛒 ĐƠN HÀNG TỪ APP'];
+  if (a.orderError) L.push(`• Không đọc được đơn Pancake: ${a.orderError}`);
+  else {
+    L.push(`• ${a.orders} đơn${pct(a.orders, b.orders)} · ${vnd(a.rev)}${pct(a.rev, b.rev)}`);
+    if (a.done) L.push(`• Đã giao/hoàn thành: ${a.done} đơn`);
+    if (a.cancelled) L.push(`• Huỷ/hoàn: ${a.cancelled} đơn`);
+    if (a.top.length) L.push('• Bán chạy: ' + a.top.map(([n, q]) => `${n} (${q})`).join('; '));
+  }
+  const open = Math.max(1, (c.close - c.open) * 60);
+  L.push('', '🏸 SÂN CẦU LÔNG');
+  L.push(`• ${(a.courtMin / 60).toLocaleString('vi-VN')} giờ${pct(a.courtMin, b.courtMin)} · ${vnd(a.courtRev)}${pct(a.courtRev, b.courtRev)}`);
+  L.push(`• ${a.codes} lượt đặt (${a.codes - a.staffCodes} qua app, ${a.staffCodes} tại quầy)`);
+  for (let ct = 1; ct <= c.count; ct++) L.push(`• Sân ${ct}: kín ${Math.round(((a.perCourt[ct] || 0) / (open * days)) * 100)}% giờ mở cửa`);
+  const busy = Object.entries(a.hours).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([h]) => `${h}h`);
+  if (busy.length) L.push(`• Giờ đông nhất: ${busy.join(', ')}`);
+  L.push('', '👤 KHÁCH', `• Tài khoản mới: ${a.newUsers}${pct(a.newUsers, b.newUsers)}`);
+  if (a.promos.length) L.push('• Mã giảm giá: ' + a.promos.map((p) => `${p.code} ×${p.n} (-${vnd(p.total || 0)})`).join('; '));
+  return L.join('\n');
+}
+
+// Ngày bắt đầu tuần (thứ Hai) chứa `date`
+const monday = (date) => addDays(date, -((dow(date) + 6) % 7));
+
+export async function weeklyReport(env, deps) {
+  const chat = await staffChat(env);
+  if (!chat) return;
+  const to = addDays(monday(todayVN()), -1);
+  await notifyText(env, await salesReport(env, deps, addDays(to, -6), to, 'BÁO CÁO TUẦN'));
+}
+
+// /baocao [truoc|thang|thangtruoc]
+async function reportCommand(env, deps, text) {
+  const arg = deps.plain ? deps.plain(text.split(/\s+/).slice(1).join('')) : '';
+  const today = todayVN();
+  if (/thangtruoc/.test(arg)) {
+    const to = addDays(`${today.slice(0, 7)}-01`, -1);
+    return salesReport(env, deps, `${to.slice(0, 7)}-01`, to, 'BÁO CÁO THÁNG TRƯỚC');
+  }
+  if (/thang/.test(arg)) return salesReport(env, deps, `${today.slice(0, 7)}-01`, today, 'BÁO CÁO THÁNG NÀY');
+  if (/truoc/.test(arg)) { const to = addDays(monday(today), -1); return salesReport(env, deps, addDays(to, -6), to, 'BÁO CÁO TUẦN TRƯỚC'); }
+  return salesReport(env, deps, monday(today), today, 'BÁO CÁO TUẦN NÀY');
 }

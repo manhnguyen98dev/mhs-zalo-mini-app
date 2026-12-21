@@ -17,7 +17,7 @@
 import { handleAccount, sessionUser } from './account.js';
 import { codCheckout, vietQR, linkOrder, checkoutWebhook } from './checkout.js';
 import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto, pancakeProductPromos, withProductPromos, lineTotal } from './promo.js';
-import { handleCourts, notifyText, morningReport } from './courts.js';
+import { handleCourts, notifyText, morningReport, courtReminders, weeklyReport } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
@@ -504,8 +504,15 @@ async function createBooking(env, body, ctx) {
 
 export default {
   // Cron (wrangler.toml [triggers]): 6h sáng giờ VN gửi lịch sân hôm nay vào nhóm Telegram
+  // Cron "*/15 * * * *": nhắc nhân viên các lượt sân sắp tới giờ chơi; thứ Hai 6h thêm báo cáo tuần trước
   async scheduled(event, env, ctx) {
+    if (event.cron === '*/15 * * * *') {
+      ctx.waitUntil(courtReminders(env).catch((e) => console.error('Nhắc lịch sân lỗi', e.message)));
+      return;
+    }
     ctx.waitUntil(morningReport(env).catch((e) => console.error('Báo lịch sáng lỗi', e.message)));
+    const vnDay = new Date(Date.now() + 7 * 3600e3).getUTCDay();
+    if (vnDay === 1) ctx.waitUntil(weeklyReport(env, { pancake, appConfig, plain, ctx }).catch((e) => console.error('Báo cáo tuần lỗi', e.message)));
   },
   async fetch(request, env, ctx) {
     const origin = request.headers.get('origin') || '';
