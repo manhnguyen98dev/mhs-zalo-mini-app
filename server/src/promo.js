@@ -231,6 +231,15 @@ export async function pancakeProductPromos(env, deps) {
 }
 
 // Áp giá sale vào danh sách sản phẩm (đã có giá app). Lấy giá thấp nhất giữa giá app và giá sale Pancake.
+// Thành tiền 1 dòng theo cách Pancake tính: giảm % có "Tối đa" thì mức tối đa tính cho cả dòng, không phải từng cái
+export function lineTotal(v, qty) {
+  const r = v.promoRule;
+  if (!r || v.basePrice == null) return (v.price || 0) * qty;
+  let off = r.percent ? Math.round((v.basePrice * qty * r.discount) / 100) : r.discount * qty;
+  if (r.percent && r.max) off = Math.min(off, r.max);
+  return Math.max(0, v.basePrice * qty - off);
+}
+
 export function withProductPromos(products, rules, sourceId) {
   if (!rules.length) return products;
   const usable = rules.filter((r) => !r.sources.length || srcHit(r.sources, sourceId));
@@ -249,11 +258,11 @@ export function withProductPromos(products, rules, sourceId) {
         let off = r.percent ? Math.round((v.basePrice * r.discount) / 100 / 1000) * 1000 : r.discount;
         if (r.percent && r.max) off = Math.min(off, r.max); // "Tối đa" trên Pancake
         const sale = Math.max(0, v.basePrice - off);
-        if (!best || sale < best.sale) best = { sale, name: r.name };
+        if (!best || sale < best.sale) best = { sale, name: r.name, rule: { percent: r.percent, discount: r.discount, max: r.max || null } };
       }
       if (!best || v.price == null || best.sale >= v.price) return v;
       changed = true;
-      return { ...v, price: best.sale, listPrice: Math.max(v.listPrice || 0, v.basePrice), promoName: best.name };
+      return { ...v, price: best.sale, listPrice: Math.max(v.listPrice || 0, v.basePrice), promoName: best.name, promoRule: best.rule };
     });
     if (!changed) return p;
     const cheapest = variations.filter((v) => v.price != null).sort((a, b) => a.price - b.price)[0];

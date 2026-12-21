@@ -15,7 +15,7 @@
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
-import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto, pancakeProductPromos, withProductPromos } from './promo.js';
+import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto, pancakeProductPromos, withProductPromos, lineTotal } from './promo.js';
 import { handleCourts, notifyText, morningReport } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
@@ -272,7 +272,7 @@ async function cartBase(env, ctx, items) {
   for (const p of await pricedProducts(env, ctx)) for (const v of p.variations) byId.set(String(v.id), { v, cats: p.categories.map((c) => String(c.id)) });
   const lines = (Array.isArray(items) ? items.slice(0, 50) : []).map((it) => {
     const x = byId.get(String(it.variationId ?? it.variation_id));
-    return x ? { price: (x.v.price || 0) * Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1)), cats: x.cats } : null;
+    return x ? { price: lineTotal(x.v, Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1))), cats: x.cats } : null;
   }).filter(Boolean);
   // Giá hiện tại từng phân loại (đã gồm giá sale Pancake) để giỏ hàng cập nhật giá cũ lưu trong máy
   const prices = {};
@@ -416,12 +416,12 @@ async function createOrder(env, body, ctx) {
     const v = priceOf.get(String(it.variationId));
     if (!v) throw Object.assign(new Error('Có sản phẩm không còn bán, vui lòng tải lại giỏ hàng'), { status: 400 });
     const item = { variation_id: v.id, quantity: qty };
-    // Giá app thấp hơn giá Pancake: gửi phần giảm mỗi sản phẩm để đơn trên POS đúng số tiền
-    // (CẦN KIỂM TRA bằng 1 đơn thử: tên trường giảm giá theo tài liệu Pancake)
-    if (v.basePrice != null && v.price < v.basePrice) item.discount_each_product = v.basePrice - v.price;
+    // Giá app (sheet) thấp hơn giá Pancake: gửi phần giảm mỗi sản phẩm để đơn trên POS đúng số tiền.
+    // Giá sale từ khuyến mãi Pancake thì KHÔNG gửi: Pancake tự áp khuyến mãi đó khi tạo đơn (đơn #179 bị trừ 2 lần).
+    if (!v.promoName && v.basePrice != null && v.price < v.basePrice) item.discount_each_product = v.basePrice - v.price;
     return item;
   });
-  const subtotal = pancakeItems.reduce((a, it) => a + ((priceOf.get(String(it.variation_id))?.price || 0) * it.quantity), 0);
+  const subtotal = pancakeItems.reduce((a, it) => a + lineTotal(priceOf.get(String(it.variation_id)) || {}, it.quantity), 0);
   const disc = await cartDiscounts(env, ctx, pancakeItems, body.promo, customer.phone);
   if (body.promo && disc.promoError) throw Object.assign(new Error(disc.promoError), { status: 400 });
   const { promo, auto } = disc;
@@ -439,7 +439,9 @@ async function createOrder(env, body, ctx) {
     items: pancakeItems,
     note: notes.join('\n'),
   };
-  if (disc.discount) order.total_discount = disc.discount;
+  // Khuyến mãi tự động theo đơn của Pancake cũng do Pancake tự áp, chỉ gửi phần giảm của mã
+  const sendDiscount = disc.discount - (auto?.discount || 0);
+  if (sendDiscount > 0) order.total_discount = sendDiscount;
   const source = await orderSourceId(env, ctx);
   let res;
   if (source != null) {
@@ -449,6 +451,12 @@ async function createOrder(env, body, ctx) {
   if (!res) res = await pancake(env, '/orders', { method: 'POST', body: order });
   const orderId = res.data?.id ?? res.id ?? null;
   const total = subtotal - disc.discount;
+  // Đối chiếu tổng tiền Pancake tính với tổng app báo khách; lệch thì báo nhân viên trên Telegram
+  const d = res.data || res;
+  const pkTotal = [d.total_price_after_sub_discount, d.cod].map(Number).find((x) => Number.isFinite(x) && x > 0);
+  if (pkTotal != null && Math.abs(pkTotal - total) >= 1000) {
+    ctx.waitUntil(notifyText(env, `⚠️ Đơn #${orderId}: Pancake tính ${pkTotal.toLocaleString('vi-VN')}đ, app báo khách ${total.toLocaleString('vi-VN')}đ. Kiểm tra lại khuyến mãi trên đơn.`));
+  }
   if (promo) ctx.waitUntil(recordUse(env, promo, customer.phone, `O${orderId ?? Date.now()}`));
   ctx.waitUntil(notifyText(env, [
     `🛒 ĐƠN MỚI TỪ ZALO MINI APP${orderId ? ` · #${orderId}` : ''}`,

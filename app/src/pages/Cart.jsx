@@ -24,7 +24,9 @@ export default function Cart() {
   useEffect(() => { if (cart.items.length) loadQuote(code); }, [itemsKey, code]);
   const promo = q?.promo || null;
   const discount = q?.discount || 0;
-  const grand = Math.max(0, cart.total - discount);
+  // Tạm tính lấy từ máy chủ (tính giảm giá theo dòng giống Pancake); chưa có thì dùng giá trong máy
+  const sub = q?.subtotal ?? cart.total;
+  const grand = Math.max(0, sub - discount);
   // Điền sẵn từ địa chỉ mặc định / tài khoản Zalo (chỉ điền ô còn trống)
   const fill = (a) => setF((x) => ({ ...x, name: a.name || x.name, phone: a.phone || x.phone, address: a.address || x.address }));
   useEffect(() => {
@@ -122,7 +124,7 @@ export default function Cart() {
           </div>
           <PromoBox applied={promo} error={code && q?.promoError} onApply={async (c) => setCode(c)} onClear={() => setCode('')} />
           {q?.note && <span className="muted" style={{ fontSize: 12 }}>{q.note}</span>}
-          <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tạm tính</span><span>{money(cart.total)}</span></div>
+          <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tạm tính</span><span>{money(sub)}</span></div>
           {q?.auto && <div className="between" style={{ fontSize: 14, gap: 8 }}><span className="muted" style={{ fontSize: 14 }}>🎁 {q.auto.name}</span><span style={{ color: 'var(--red)', whiteSpace: 'nowrap' }}>−{money(q.auto.discount)}</span></div>}
           {promo && <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Mã {promo.code}</span><span style={{ color: 'var(--red)' }}>−{money(promo.discount)}</span></div>}
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Phí giao hàng</span><span>{delivery === 'ship' ? 'Shop báo khi xác nhận' : 'Miễn phí'}</span></div>
