@@ -182,6 +182,15 @@ async function orderHistory(env, uid, url, pancake) {
       quantity: it.quantity,
     })),
   }));
+  // Trạng thái thanh toán qua Zalo Checkout (bảng checkout_orders)
+  if (items.length && env.DB) {
+    const ids = items.map((o) => String(o.id));
+    const { results } = await env.DB.prepare(`SELECT ref, method, status FROM checkout_orders WHERE kind = 'shop' AND ref IN (${ids.map(() => '?').join(',')})`).bind(...ids).all().catch(() => ({ results: [] }));
+    for (const r of results) {
+      const o = items.find((x) => String(x.id) === r.ref);
+      if (o) o.payment = /^COD/.test(r.method || '') ? 'Thanh toán khi nhận hàng' : r.status === 'paid' ? 'Đã thanh toán' : 'Chờ shop xác nhận chuyển khoản';
+    }
+  }
   const pages = d.total_pages ?? d.page_info?.total_pages ?? null;
   return { items, page, more: pages ? page < pages : (d.data || []).length === 20 };
 }

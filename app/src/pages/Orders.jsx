@@ -69,7 +69,7 @@ export default function Orders() {
         {shown.map((o) => (
           <div key={o.id} className="box" style={{ gap: 10 }}>
             <div className="between"><b style={{ fontSize: 14 }}>Đơn #{o.id}</b><span className={o.group === 'cancel' ? 'muted' : 'tag'}>{o.status}</span></div>
-            <span className="muted">{day(o.date)}</span>
+            <span className="muted">{day(o.date)}{o.payment ? ` · ${o.payment}` : ''}</span>
             {o.items.map((it, i) => <span key={i} style={{ fontSize: 13 }}>{it.name} × {it.quantity}</span>)}
             <div className="between">
               <span className="price">{money(o.total)}</span>
