@@ -217,11 +217,11 @@ export async function pancakeProductPromos(env, deps) {
       if (!(Number(ci.discount) > 0)) continue;
       if (it.limited_quantity > 0 && it.limited_quantity_used >= it.limited_quantity) continue;
       rules.push({ name: p.name, sources, productId: it.product_id ? String(it.product_id) : null, variationId: it.variation_id ? String(it.variation_id) : null,
-        cats: it.category_id ? new Set(below(it.category_id)) : null, discount: Number(ci.discount), percent: !!ci.is_percent });
+        cats: it.category_id ? new Set(below(it.category_id)) : null, discount: Number(ci.discount), percent: !!ci.is_percent, max: Number(ci.max_discount_by_percent ?? ci.max_discount) || null });
     }
     const c = p.coupon_info || {};
     if (Number(c.discount) > 0 && c.is_categories && (c.category_ids || []).length) {
-      rules.push({ name: p.name, sources, productId: null, variationId: null, cats: new Set(c.category_ids.flatMap(below)), discount: Number(c.discount), percent: !!c.is_percent });
+      rules.push({ name: p.name, sources, productId: null, variationId: null, cats: new Set(c.category_ids.flatMap(below)), discount: Number(c.discount), percent: !!c.is_percent, max: Number(c.max_discount_by_percent ?? c.max_discount) || null });
     }
   }
   return rules;
@@ -243,7 +243,9 @@ export function withProductPromos(products, rules, sourceId) {
           : r.productId ? r.productId === String(p.id)
           : r.cats ? pcats.some((c) => r.cats.has(c)) : false;
         if (!hit) continue;
-        const sale = Math.max(0, r.percent ? Math.round((v.basePrice * (100 - r.discount)) / 100 / 1000) * 1000 : v.basePrice - r.discount);
+        let off = r.percent ? Math.round((v.basePrice * r.discount) / 100 / 1000) * 1000 : r.discount;
+        if (r.percent && r.max) off = Math.min(off, r.max); // "Tối đa" trên Pancake
+        const sale = Math.max(0, v.basePrice - off);
         if (!best || sale < best.sale) best = { sale, name: r.name };
       }
       if (!best || v.price == null || best.sale >= v.price) return v;
