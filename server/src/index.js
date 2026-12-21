@@ -15,7 +15,7 @@
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
-import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto } from './promo.js';
+import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto, pancakeProductPromos, withProductPromos } from './promo.js';
 import { handleCourts, notifyText, morningReport } from './courts.js';
 
 const json = (data, status = 200, extra = {}) =>
@@ -211,8 +211,11 @@ function withPrices(list, table) {
 }
 
 async function pricedProducts(env, ctx) {
-  const [list, table] = await Promise.all([allProducts(env, ctx), priceTable(env, ctx)]);
-  return withPrices(list, table);
+  const [list, table, rules] = await Promise.all([allProducts(env, ctx), priceTable(env, ctx),
+    pancakeProductPromos(env, { pancake, ctx, flatCats }).catch((e) => { console.error('Đọc giảm giá sản phẩm Pancake lỗi', e.message); return []; })]);
+  const priced = withPrices(list, table);
+  if (!rules.length) return priced;
+  return withProductPromos(priced, rules, rules.some((r) => r.sources.length) ? await orderSourceId(env, ctx) : null);
 }
 
 // ---- Cài đặt app từ Google Sheet (tab "Cài đặt app" xuất bản dạng CSV) ----
@@ -531,7 +534,7 @@ export default {
         const pages = Math.max(1, Math.ceil(list.length / size));
         const page = Math.min(pages, Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1));
         const items = list.slice((page - 1) * size, page * size).map((x) => ({
-          id: x.id, name: x.name, kind: x.kind, image: x.image, minPrice: x.minPrice, minListPrice: x.minListPrice, inStock: x.inStock,
+          id: x.id, name: x.name, kind: x.kind, image: x.image, minPrice: x.minPrice, minListPrice: x.minListPrice, inStock: x.inStock, promoName: x.promoName,
         }));
         res = json({ items, total: list.length, page, pages }, 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
       } else if (request.method === 'GET' && p.startsWith('/api/products/')) {

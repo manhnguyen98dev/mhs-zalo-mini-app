@@ -126,17 +126,36 @@ export async function recordUse(env, promo, phone, ref) {
 // level_order_prices: [{ discount, is_percent, max_discount_by_percent, order_price_min, order_price_max }]
 // coupon_info.category_ids (is_categories): chỉ tính các sản phẩm thuộc danh mục đó. promotion_classify 'exclude' = không cộng dồn.
 // Bỏ qua khuyến mãi gắn nhóm/hạng khách (app không biết khách thuộc nhóm nào).
-export async function pancakeAutoPromos(env, deps) {
-  const key = new Request('https://cache.local/pancake-auto-promos-v1');
+// Danh sách khuyến mãi Pancake (thu gọn, cache 2 phút) dùng chung cho khuyến mãi theo đơn và giảm giá sản phẩm
+async function promotionData(env, deps) {
+  const key = new Request('https://cache.local/pancake-promotions-v2');
   const hit = await caches.default.match(key);
+  if (hit) return hit.json();
+  const d = await deps.pancake(env, '/promotion_advance', { query: { page_size: 100 } });
+  const cats = deps.flatCats((await deps.pancake(env, '/categories').catch(() => ({}))).data || []);
+  const out = {
+    cats: cats.map((c) => ({ id: String(c.id), parentId: c.parentId == null ? null : String(c.parentId) })),
+    list: (d.data || []).filter((p) => p.is_activated && !p.is_removed).map((p) => ({
+      id: p.id, name: p.name, type: p.type, promotion_classify: p.promotion_classify, start_time: p.start_time, end_time: p.end_time,
+      customer_tags: p.customer_tags, customer_level_ids: p.customer_level_ids, order_sources: p.order_sources,
+      level_order_prices: p.level_order_prices, coupon_info: p.coupon_info, is_activated: p.is_activated,
+      items: (p.items || []).map((it) => ({ product_id: it.product_id, variation_id: it.variation_id, category_id: it.category_id,
+        coupon_item_info: it.coupon_item_info, limited_quantity: it.limited_quantity, limited_quantity_used: it.limited_quantity_used })),
+    })),
+  };
+  deps.ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(out), { headers: { 'cache-control': 'max-age=120' } })));
+  return out;
+}
+const tsOf = (x) => (x ? Date.parse(/Z|[+-]\d\d:?\d\d$/.test(x) ? x : `${x}Z`) : null);
+const belowOf = (cats) => { const f = (id) => { const out = [String(id)]; for (const c of cats) if (c.parentId === String(id)) out.push(...f(c.id)); return out; }; return f; };
+
+export async function pancakeAutoPromos(env, deps) {
   let list;
-  if (hit) list = await hit.json();
-  else {
-    const d = await deps.pancake(env, '/promotion_advance', { query: { page_size: 100 } });
-    const cats = deps.flatCats((await deps.pancake(env, '/categories').catch(() => ({}))).data || []);
-    const below = (id) => { const out = [String(id)]; for (const c of cats) if (String(c.parentId) === String(id)) out.push(...below(c.id)); return out; };
-    const ts = (x) => (x ? Date.parse(/Z|[+-]\d\d:?\d\d$/.test(x) ? x : `${x}Z`) : null);
-    list = (d.data || []).filter((p) => p.type === 'discount_by_order_price' && p.is_activated && !p.is_removed
+  {
+    const { cats: cl, list: raw } = await promotionData(env, deps);
+    const below = belowOf(cl);
+    const ts = tsOf;
+    list = raw.filter((p) => p.type === 'discount_by_order_price' && p.is_activated && !p.is_removed
       && !(p.customer_tags || []).length && !(p.customer_level_ids || []).length && (p.level_order_prices || []).length)
       .map((p) => {
         const ci = p.coupon_info || {};
@@ -148,7 +167,6 @@ export async function pancakeAutoPromos(env, deps) {
             .filter((l) => l.discount > 0).sort((a, b) => a.min - b.min),
         };
       }).filter((p) => p.levels.length);
-    deps.ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(list), { headers: { 'cache-control': 'max-age=120' } })));
   }
   return list.map((p) => ({ ...p, categories: p.categories ? new Set(p.categories) : null }));
 }
@@ -177,4 +195,63 @@ export function bestAuto(list, base, sourceId) {
     }
   }
   return { best, hint: hint?.text || null };
+}
+
+// ---- Giảm giá theo sản phẩm trên Pancake (promotion_advance type 'coupon') ----
+// items[].coupon_item_info { discount, is_percent } gắn theo sản phẩm / biến thể / danh mục.
+// coupon_info { discount, is_percent, is_categories, category_ids }: giảm cùng mức cho cả danh mục.
+// Giá sale tính trên giá Pancake (basePrice). Bỏ qua khuyến mãi gắn nhóm/hạng khách hoặc hết số lượng.
+export async function pancakeProductPromos(env, deps) {
+  const { cats, list } = await promotionData(env, deps);
+  const below = belowOf(cats);
+  const now = Date.now();
+  const rules = [];
+  for (const p of list) {
+    if (p.type !== 'coupon') continue;
+    const from = tsOf(p.start_time); const to = tsOf(p.end_time);
+    if ((from && now < from) || (to && now > to)) continue;
+    if ((p.customer_tags || []).length || (p.customer_level_ids || []).length) continue;
+    const sources = (p.order_sources || []).map(String);
+    for (const it of p.items || []) {
+      const ci = it.coupon_item_info || {};
+      if (!(Number(ci.discount) > 0)) continue;
+      if (it.limited_quantity > 0 && it.limited_quantity_used >= it.limited_quantity) continue;
+      rules.push({ name: p.name, sources, productId: it.product_id ? String(it.product_id) : null, variationId: it.variation_id ? String(it.variation_id) : null,
+        cats: it.category_id ? new Set(below(it.category_id)) : null, discount: Number(ci.discount), percent: !!ci.is_percent });
+    }
+    const c = p.coupon_info || {};
+    if (Number(c.discount) > 0 && c.is_categories && (c.category_ids || []).length) {
+      rules.push({ name: p.name, sources, productId: null, variationId: null, cats: new Set(c.category_ids.flatMap(below)), discount: Number(c.discount), percent: !!c.is_percent });
+    }
+  }
+  return rules;
+}
+
+// Áp giá sale vào danh sách sản phẩm (đã có giá app). Lấy giá thấp nhất giữa giá app và giá sale Pancake.
+export function withProductPromos(products, rules, sourceId) {
+  if (!rules.length) return products;
+  const usable = rules.filter((r) => !r.sources.length || (sourceId != null && r.sources.includes(String(sourceId))));
+  if (!usable.length) return products;
+  return products.map((p) => {
+    const pcats = p.categories.map((c) => String(c.id));
+    let changed = false;
+    const variations = p.variations.map((v) => {
+      if (v.basePrice == null) return v;
+      let best = null;
+      for (const r of usable) {
+        const hit = r.variationId ? r.variationId === String(v.id)
+          : r.productId ? r.productId === String(p.id)
+          : r.cats ? pcats.some((c) => r.cats.has(c)) : false;
+        if (!hit) continue;
+        const sale = Math.max(0, r.percent ? Math.round((v.basePrice * (100 - r.discount)) / 100 / 1000) * 1000 : v.basePrice - r.discount);
+        if (!best || sale < best.sale) best = { sale, name: r.name };
+      }
+      if (!best || v.price == null || best.sale >= v.price) return v;
+      changed = true;
+      return { ...v, price: best.sale, listPrice: Math.max(v.listPrice || 0, v.basePrice), promoName: best.name };
+    });
+    if (!changed) return p;
+    const cheapest = variations.filter((v) => v.price != null).sort((a, b) => a.price - b.price)[0];
+    return { ...p, variations, minPrice: cheapest?.price ?? null, minListPrice: cheapest?.listPrice ?? null, promoName: variations.find((v) => v.promoName)?.promoName };
+  });
 }

@@ -87,6 +87,7 @@ export default function Product() {
           {listPrice && <span style={{ fontSize: 14, color: '#777', textDecoration: 'line-through' }}>{money(listPrice)}</span>}
           {listPrice && <span className="tag" style={{ fontSize: 12, padding: '2px 8px', borderRadius: 6 }}>-{Math.round((1 - price / listPrice) * 100)}%</span>}
         </div>
+        {(chosen?.promoName || p.promoName) && <span className="tag" style={{ background: '#FDE7E7', color: 'var(--red)', fontWeight: 600 }}>🎁 {chosen?.promoName || p.promoName}</span>}
         {p.kind === 'racket' && <span className="tag" style={{ background: '#FFF3D1', fontWeight: 600 }}>Có thể căng luôn tại shop khi mua</span>}
         {isShirt && <span className="tag" style={{ background: '#FFF3D1', fontWeight: 600 }}>Có thể in logo, tên đội khi mua</span>}
       </div>
