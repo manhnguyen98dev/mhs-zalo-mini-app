@@ -260,6 +260,10 @@ async function pancakeOrder(env, deps, list) {
       if (normal) items.push({ variation_id: vNormal.id, quantity: normal });
       if (peak) items.push({ variation_id: (vPeak || vNormal).id, quantity: peak });
     }
+    if (!items.length) {
+      await notifyText(env, `⚠️ Lịch ${list[0].code}: không tìm thấy sản phẩm "Thuê sân…" trên Pancake (${products.length} sản phẩm khớp tên), đơn Pancake chưa tạo đơn. Kiểm tra 2 sản phẩm có đang ẩn/hết hàng không.`);
+      return;
+    }
     const prod = vNormal ? { variations: vars } : null;
     const f = list[0];
     const order = {
@@ -275,7 +279,12 @@ async function pancakeOrder(env, deps, list) {
     const res = await deps.pancake(env, '/orders', { method: 'POST', body: source != null ? { ...order, order_sources: source } : order });
     const id = res.data?.id ?? res.id ?? null;
     if (id) await db(env).prepare('UPDATE court_bookings SET pancake_order_id = ? WHERE code = ?').bind(String(id), f.code).run();
-  } catch (e) { console.error('Tạo đơn Pancake cho lịch sân lỗi', e.message, JSON.stringify(e.detail || {}).slice(0, 300)); }
+    else await notifyText(env, `⚠️ Lịch ${f.code}: Pancake không trả về mã đơn. ${JSON.stringify(res).slice(0, 300)}`);
+  } catch (e) {
+    const detail = JSON.stringify(e.detail || {}).slice(0, 400);
+    console.error('Tạo đơn Pancake cho lịch sân lỗi', e.message, detail);
+    await notifyText(env, `⚠️ Chưa tạo được đơn Pancake cho lịch ${list[0]?.code}: ${e.message} ${detail}`).catch(() => {});
+  }
 }
 
 async function markPaid(env, deps, request, code) {
@@ -331,7 +340,7 @@ async function myCourts(env, request) {
 }
 
 // Nhân viên bấm nút trong nhóm Telegram, hoặc gõ /lichsan để gắn nhóm nhận thông báo
-async function telegramWebhook(env, update, origin) {
+async function telegramWebhook(env, update, origin, deps) {
   const D = db(env);
   const msg = update.message;
   if (msg?.text && /^\/(lichsan|start)/.test(msg.text) && msg.chat) {
@@ -355,6 +364,16 @@ async function telegramWebhook(env, update, origin) {
   const done = r.meta?.changes ? `${status === 'confirmed' ? '✅ Đã xác nhận' : '❌ Đã huỷ'} bởi ${by}` : 'Lịch này đã được xử lý trước đó';
   await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: done });
   if (cb.message) await tg(env, 'editMessageText', { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: `${cb.message.text}\n\n${done}` });
+  if (status === 'confirmed') await ensurePancake(env, deps, code);
+}
+
+// Lịch đã xác nhận mà chưa có đơn Pancake (lần trước lỗi) thì tạo lại
+async function ensurePancake(env, deps, code) {
+  if (!deps) return;
+  const { results } = await db(env).prepare("SELECT * FROM court_bookings WHERE code = ? AND status = 'confirmed' ORDER BY date, court").bind(code).all();
+  const f = results[0];
+  // lịch NV thêm tại quầy chỉ tạo đơn khi NV tích ô Pancake lúc thêm
+  if (f && !f.pancake_order_id && !String(f.user_id).startsWith('staff')) await pancakeOrder(env, deps, results);
 }
 
 // ---- Trang quản lý cho nhân viên: link ký bằng token bot, hạn 7 ngày ----
@@ -434,10 +453,11 @@ async function adminBook(env, deps, body) {
   return { ok: true, code };
 }
 
-async function adminStatus(env, body) {
+async function adminStatus(env, deps, body) {
   const code = s(body.code, 10);
   const status = body.status === 'confirmed' ? 'confirmed' : 'cancelled';
   await db(env).prepare("UPDATE court_bookings SET status = ? WHERE code = ? AND status IN ('pending','confirmed')").bind(status, code).run();
+  if (status === 'confirmed') deps.ctx.waitUntil(ensurePancake(env, deps, code));
   return { ok: true };
 }
 
@@ -475,7 +495,7 @@ export async function handleCourts(request, env, url, deps) {
     if (!(await isAdmin(env, request))) return json({ error: 'Link quản lý hết hạn. Gõ /quanly trong nhóm Telegram để lấy link mới.' }, 401);
     if (m === 'GET' && p === '/api/admin/day') return json(await adminDay(env, deps, s(url.searchParams.get('date'), 10) || todayVN()), 200, { 'cache-control': 'no-store' });
     if (m === 'POST' && p === '/api/admin/book') return json(await adminBook(env, deps, await request.json()));
-    if (m === 'POST' && p === '/api/admin/status') return json(await adminStatus(env, await request.json()));
+    if (m === 'POST' && p === '/api/admin/status') return json(await adminStatus(env, deps, await request.json()));
     return json({ error: 'Không tìm thấy' }, 404);
   }
   if (m === 'GET' && p === '/api/telegram/setup') {
@@ -487,7 +507,7 @@ export async function handleCourts(request, env, url, deps) {
   if (m === 'POST' && p.startsWith('/api/telegram/')) {
     const secret = await tgSecret(env);
     if (!secret || p !== `/api/telegram/${secret}`) return json({ error: 'Không tìm thấy' }, 404);
-    await telegramWebhook(env, await request.json().catch(() => ({})), url.origin);
+    await telegramWebhook(env, await request.json().catch(() => ({})), url.origin, deps);
     return json({ ok: true });
   }
   return undefined;
