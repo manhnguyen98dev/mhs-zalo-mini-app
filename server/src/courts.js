@@ -21,6 +21,7 @@ import { sessionUser, getUser } from './account.js';
 import { ADMIN_HTML } from './admin-page.js';
 import { applyPromo, recordUse } from './promo.js';
 import { linkOrder, settle } from './checkout.js';
+import { webhookUrl } from './orders-sync.js';
 
 const HOLD_MIN = 10;
 const WEEKS = 4;
@@ -355,6 +356,13 @@ async function telegramWebhook(env, update, origin, deps) {
     if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới mở được trang quản lý.' });
     const link = `${origin}/admin#t=${await adminToken(env)}`;
     return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: `🗂 Trang quản lý lịch sân (dùng được 7 ngày, gõ /quanly để lấy link mới):\n${link}`, disable_web_page_preview: true });
+  }
+  if (msg?.text && /^\/webhook/.test(msg.text) && msg.chat) {
+    if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới lấy được đường dẫn.' });
+    return tg(env, 'sendMessage', { chat_id: msg.chat.id, disable_web_page_preview: true, text: [
+      '🔗 Webhook đồng bộ trạng thái đơn (không chia sẻ ra ngoài):', await webhookUrl(env, origin), '',
+      'Pancake POS > Cấu hình > Nâng cao > Kết nối bên thứ 3 > Webhook/API > Chi tiết > tab Webhook URL:',
+      '• Dán đường dẫn trên vào ô Webhook URL', '• Loại dữ liệu: chọn Đơn hàng (orders)', '• Bật và Lưu'].join('\n') });
   }
   if (msg?.text && /^\/baocao/.test(msg.text) && msg.chat) {
     if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới xem được báo cáo.' });

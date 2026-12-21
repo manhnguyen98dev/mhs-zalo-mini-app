@@ -18,6 +18,7 @@ import { handleAccount, sessionUser } from './account.js';
 import { codCheckout, vietQR, linkOrder, checkoutWebhook } from './checkout.js';
 import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto, pancakeProductPromos, withProductPromos, lineTotal } from './promo.js';
 import { handleCourts, notifyText, morningReport, courtReminders, weeklyReport } from './courts.js';
+import { trackOrder, pancakeWebhook, syncOpenOrders } from './orders-sync.js';
 
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
@@ -468,6 +469,7 @@ async function createOrder(env, body, ctx) {
     ctx.waitUntil(notifyText(env, `⚠️ Đơn #${orderId}: Pancake tính ${pkTotal.toLocaleString('vi-VN')}đ, app báo khách ${total.toLocaleString('vi-VN')}đ. Kiểm tra lại khuyến mãi trên đơn.`));
   }
   if (promo) ctx.waitUntil(recordUse(env, promo, customer.phone, `O${orderId ?? Date.now()}`));
+  if (orderId) ctx.waitUntil(trackOrder(env, { id: orderId, phone: customer.phone, total }).catch((e) => console.error('Lưu đơn theo dõi lỗi', e.message)));
   const zaloOrderId = body.zaloOrderId ? String(body.zaloOrderId).slice(0, 64) : null;
   if (zaloOrderId && orderId) ctx.waitUntil(linkOrder(env, { zaloOrderId, kind: 'shop', ref: orderId, method: body.payment === 'bank' ? 'BANK' : 'COD', amount: total }));
   ctx.waitUntil(notifyText(env, [
@@ -508,6 +510,7 @@ export default {
   async scheduled(event, env, ctx) {
     if (event.cron === '*/15 * * * *') {
       ctx.waitUntil(courtReminders(env).catch((e) => console.error('Nhắc lịch sân lỗi', e.message)));
+      ctx.waitUntil(syncOpenOrders(env, { pancake, ctx }).catch((e) => console.error('Đồng bộ đơn lỗi', e.message)));
       return;
     }
     ctx.waitUntil(morningReport(env).catch((e) => console.error('Báo lịch sáng lỗi', e.message)));
@@ -525,6 +528,10 @@ export default {
     try {
       let res = await handleCourts(request, env, url, { json, pancake, appConfig, promos, allProducts, orderSourceId, plain, ctx })
         || await handleAccount(request, env, url, { json, pancake });
+      if (!res && request.method === 'POST' && p.startsWith('/api/pancake/webhook/')) {
+        const r = await pancakeWebhook(env, { pancake, ctx }, request, p.split('/').pop());
+        res = json(r.body, r.status);
+      }
       if (res) {
         // route tài khoản đã xử lý
       } else if (request.method === 'GET' && p === '/api/categories') {
