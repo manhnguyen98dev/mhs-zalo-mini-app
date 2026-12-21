@@ -19,6 +19,7 @@ import { codCheckout, vietQR, linkOrder, checkoutWebhook } from './checkout.js';
 import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto, pancakeProductPromos, withProductPromos, lineTotal } from './promo.js';
 import { handleCourts, notifyText, morningReport, courtReminders, weeklyReport } from './courts.js';
 import { trackOrder, pancakeWebhook, syncOpenOrders } from './orders-sync.js';
+import { findCustomer } from './points.js';
 
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
@@ -315,6 +316,8 @@ export async function appConfig(env, ctx) {
     company: pick('Cửa hàng', 'Đơn vị kinh doanh'), taxId: pick('Cửa hàng', 'Mã số thuế'), email: pick('Cửa hàng', 'Email'),
   };
   cfg.shop = shop;
+  // Tích điểm (điểm Pancake): giá trị 1 điểm để app hiện "≈ X đ". Để trống = không hiện.
+  cfg.pointValue = num(pick('Tích điểm', 'Giá trị 1 điểm (đ)')) || null;
   cfg.banner = { tag: pick('Banner', 'Nhãn'), title: pick('Banner', 'Tiêu đề'), sub: pick('Banner', 'Dòng phụ'), button: pick('Banner', 'Nút') };
   cfg.shirtBanner = { title: pick('Banner áo', 'Tiêu đề'), sub: pick('Banner áo', 'Dòng phụ') };
   const free = num(pick('Áo', 'Miễn phí in từ (số áo)'));
@@ -442,6 +445,14 @@ async function createOrder(env, body, ctx) {
   notes.push(pickup ? 'Nhận tại cửa hàng' : 'Giao tận nơi');
   notes.push(`Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`);
   if (body.note) notes.push(`Ghi chú khách: ${str(body.note, 500)}`);
+  // Khách muốn dùng điểm tích lũy Pancake (chỉ khi trả tiền mặt): nhân viên trừ điểm trên POS khi xác nhận
+  let pointsLine = '';
+  if (body.usePoints && body.payment !== 'bank') {
+    const c = await findCustomer(env, pancake, customer.phone).catch(() => null);
+    const pts = Math.floor(Number(c?.reward_point) || 0);
+    if (pts > 0) pointsLine = `⭐ Khách muốn dùng điểm tích lũy (đang có ${pts.toLocaleString('vi-VN')} điểm): trừ điểm trên POS khi xác nhận đơn`;
+    if (pointsLine) notes.push(pointsLine);
+  }
 
   const order = {
     bill_full_name: customer.name,
@@ -481,6 +492,7 @@ async function createOrder(env, body, ctx) {
     `Tạm tính: ${total.toLocaleString('vi-VN')}đ · ${pickup ? 'Nhận tại cửa hàng' : `Giao: ${customer.address}`}`,
     `Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`,
     body.note ? `Ghi chú: ${str(body.note, 300)}` : '',
+    pointsLine,
     zaloOrderId && body.payment === 'bank' ? 'Khách đã chuyển khoản qua Zalo, kiểm tra tài khoản rồi bấm Đã nhận tiền.' : '',
   ].filter(Boolean).join('\n'), zaloOrderId && body.payment === 'bank' && orderId ? { inline_keyboard: [[{ text: '✅ Đã nhận tiền', callback_data: `pay:${orderId}` }]] } : undefined));
   return { ok: true, orderId, total, discount: disc.discount };
@@ -527,7 +539,7 @@ export default {
     const p = url.pathname;
     try {
       let res = await handleCourts(request, env, url, { json, pancake, appConfig, promos, allProducts, orderSourceId, plain, ctx })
-        || await handleAccount(request, env, url, { json, pancake });
+        || await handleAccount(request, env, url, { json, pancake, appConfig, ctx });
       if (!res && request.method === 'POST' && p.startsWith('/api/pancake/webhook/')) {
         const r = await pancakeWebhook(env, { pancake, ctx }, request, p.split('/').pop());
         res = json(r.body, r.status);

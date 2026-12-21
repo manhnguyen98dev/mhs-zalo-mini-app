@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { api, money } from '../api.js';
 import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
 import { openChat } from 'zmp-sdk/apis';
 import { useAuth } from '../auth.jsx';
@@ -17,6 +18,10 @@ export default function Account() {
   const nav = useNavigate();
   const { openSnackbar } = useSnackbar();
   const [busy, setBusy] = useState(false);
+  // Điểm tích lũy (điểm Pancake, cộng chung khi mua tại cửa hàng)
+  const [pts, setPts] = useState(null);
+  const [showLogs, setShowLogs] = useState(false);
+  useEffect(() => { if (auth.user?.phone) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
   const run = (fn) => async () => {
     setBusy(true);
     try { await fn(); } catch (e) { openSnackbar({ text: e.message || 'Có lỗi, thử lại sau', type: 'error' }); } finally { setBusy(false); }
@@ -59,6 +64,26 @@ export default function Account() {
               : <button className="btn outline" style={{ height: 34, alignSelf: 'flex-start' }} disabled={busy} onClick={run(auth.sharePhone)}>Liên kết số điện thoại</button>}
           </div>
         </div>
+        {user.phone && pts && (
+          <div className="box" style={{ gap: 6 }}>
+            <div className="between">
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span className="muted" style={{ fontSize: 12 }}>Điểm tích lũy</span>
+                <b style={{ fontSize: 20 }}>⭐ {pts.points.toLocaleString('vi-VN')} điểm</b>
+              </span>
+              {pts.level && <span className="chip on" style={{ fontSize: 12 }}>Hạng {pts.level.name}</span>}
+            </div>
+            {pts.value > 0 && pts.points > 0 && <span className="muted" style={{ fontSize: 12 }}>≈ {money(pts.points * pts.value)} khi dùng</span>}
+            <span className="muted" style={{ fontSize: 12 }}>Mua tại cửa hàng hoặc trên app đều được cộng điểm theo số điện thoại. Chọn "Dùng điểm" ở giỏ hàng để trừ vào đơn.</span>
+            {pts.logs?.length > 0 && <button className="btn outline" style={{ height: 32, alignSelf: 'flex-start' }} onClick={() => setShowLogs(!showLogs)}>{showLogs ? 'Ẩn lịch sử' : 'Lịch sử điểm'}</button>}
+            {showLogs && pts.logs.map((l, i) => (
+              <div key={i} className="between" style={{ fontSize: 13, borderTop: '1px solid #EEE', paddingTop: 6 }}>
+                <span className="muted" style={{ fontSize: 13 }}>{l.note || (l.amount > 0 ? 'Cộng điểm' : 'Dùng điểm')}{l.at ? ` · ${new Date(/Z|[+-]\d\d:?\d\d$/.test(l.at) ? l.at : `${l.at}Z`).toLocaleDateString('vi-VN')}` : ''}</span>
+                <b style={{ color: l.amount < 0 ? 'var(--red)' : undefined }}>{l.amount > 0 ? '+' : ''}{l.amount}</b>
+              </div>
+            ))}
+          </div>
+        )}
         {!user.phone && <span className="note">Liên kết số điện thoại Zalo để xem lại đơn đã mua và điền sẵn khi đặt hàng.</span>}
         <div className="box" style={{ gap: 0, paddingTop: 2, paddingBottom: 2 }}>
           <Row title="Đơn hàng của tôi" sub="Theo dõi đơn, mua lại nhanh" onClick={() => nav('/orders')} />

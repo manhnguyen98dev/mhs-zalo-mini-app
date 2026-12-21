@@ -7,10 +7,12 @@
 //   POST   /api/me/addresses      { id?, name, phone, address, isDefault }
 //   DELETE /api/me/addresses/<id>
 //   GET    /api/me/orders?page=1                                -> { items, page, more }
+//   GET    /api/me/points                                       -> điểm tích lũy Pancake (xem points.js)
 //
 // Phiên đăng nhập: header "Authorization: Bearer <token>", token ký HMAC, hạn 30 ngày.
 // Cần: D1 binding DB (bảng ở server/migrations) và secret ZALO_APP_SECRET (Secrets Store).
 
+import { customerPoints } from './points.js';
 const DAY = 86400;
 const SESSION_DAYS = 30;
 const enc = new TextEncoder();
@@ -196,7 +198,8 @@ async function orderHistory(env, uid, url, pancake) {
 }
 
 // Xử lý các đường dẫn tài khoản. Trả về undefined nếu không phải route của file này.
-export async function handleAccount(request, env, url, { json, pancake }) {
+export async function handleAccount(request, env, url, deps) {
+  const { json, pancake } = deps;
   const p = url.pathname;
   const m = request.method;
   if (m === 'POST' && p === '/api/auth/login') return json(await login(env, await request.json()));
@@ -214,6 +217,12 @@ export async function handleAccount(request, env, url, { json, pancake }) {
   if (m === 'POST' && p === '/api/me/addresses') return json(await saveAddress(env, uid, await request.json()));
   const del = /^\/api\/me\/addresses\/(\d+)$/.exec(p);
   if (m === 'DELETE' && del) return json(await deleteAddress(env, uid, Number(del[1])));
+  if (m === 'GET' && p === '/api/me/points') {
+    const u = await getUser(env, uid);
+    if (!u?.phone) return json({ needPhone: true, points: 0, logs: [] });
+    const cfg = deps.appConfig ? await deps.appConfig(env, deps.ctx).catch(() => ({})) : {};
+    return json(await customerPoints(env, pancake, u.phone, { pointValue: cfg.pointValue }), 200, { 'cache-control': 'private, max-age=60' });
+  }
   if (m === 'GET' && p === '/api/me/orders') return json(await orderHistory(env, uid, url, pancake), 200, { 'cache-control': 'private, max-age=60' });
   return json({ error: 'Không tìm thấy' }, 404);
 }

@@ -14,8 +14,12 @@ export default function Cart() {
   const [payment, setPayment] = useState('cod');
   const [f, setF] = useState({ name: '', phone: '', address: '', note: '' });
   const [busy, setBusy] = useState(false);
+  // Điểm tích lũy Pancake: khách chọn dùng, nhân viên trừ trên POS khi xác nhận đơn (chỉ tiền mặt)
+  const [pts, setPts] = useState(null);
+  const [usePoints, setUsePoints] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const auth = useAuth();
+  useEffect(() => { if (auth.user?.phone) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
   // Máy chủ tính khuyến mãi tự động (Pancake) + mã giảm giá cho giỏ hiện tại
   const [code, setCode] = useState('');
   const [q, setQ] = useState(null);
@@ -53,6 +57,7 @@ export default function Cart() {
       await api.order({
         customer: { name: f.name, phone: f.phone, address: f.address },
         delivery, payment, note: f.note, promo: promo?.code, items, zaloOrderId: pay.zaloOrderId,
+        usePoints: usePoints && payment === 'cod' && pts?.points > 0 ? true : undefined,
       });
       cart.clear();
       openSnackbar({ text: 'Đặt hàng thành công! Shop sẽ liên hệ xác nhận qua Zalo.', type: 'success', duration: 4000 });
@@ -127,6 +132,12 @@ export default function Cart() {
             <button className={`opt ${payment === 'cod' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('cod')}>Tiền mặt khi nhận</button>
             <button className={`opt ${payment === 'bank' ? 'on' : ''}`} style={{ flex: 1 }} onClick={() => setPayment('bank')}>Chuyển khoản</button>
           </div>
+          {pts?.points > 0 && (payment === 'cod'
+            ? <label className="between" style={{ fontSize: 14, cursor: 'pointer' }}>
+                <span>⭐ Dùng {pts.points.toLocaleString('vi-VN')} điểm tích lũy{pts.value > 0 ? ` (≈ ${money(pts.points * pts.value)})` : ''}<br /><span className="muted" style={{ fontSize: 12 }}>Shop trừ điểm vào đơn khi xác nhận</span></span>
+                <input type="checkbox" checked={usePoints} onChange={(e) => setUsePoints(e.target.checked)} style={{ width: 20, height: 20 }} />
+              </label>
+            : <span className="muted" style={{ fontSize: 12 }}>⭐ Bạn có {pts.points.toLocaleString('vi-VN')} điểm, chọn Tiền mặt khi nhận để dùng điểm.</span>)}
           <PromoBox applied={promo} error={code && q?.promoError} onApply={async (c) => setCode(c)} onClear={() => setCode('')} />
           {q?.note && <span className="muted" style={{ fontSize: 12 }}>{q.note}</span>}
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tạm tính</span><span>{money(sub)}</span></div>

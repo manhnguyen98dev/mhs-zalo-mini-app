@@ -22,6 +22,7 @@ import { ADMIN_HTML } from './admin-page.js';
 import { applyPromo, recordUse } from './promo.js';
 import { linkOrder, settle } from './checkout.js';
 import { webhookUrl } from './orders-sync.js';
+import { pointsText } from './points.js';
 
 const HOLD_MIN = 10;
 const WEEKS = 4;
@@ -356,6 +357,12 @@ async function telegramWebhook(env, update, origin, deps) {
     if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới mở được trang quản lý.' });
     const link = `${origin}/admin#t=${await adminToken(env)}`;
     return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: `🗂 Trang quản lý lịch sân (dùng được 7 ngày, gõ /quanly để lấy link mới):\n${link}`, disable_web_page_preview: true });
+  }
+  if (msg?.text && /^\/diem/.test(msg.text) && msg.chat) {
+    if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới tra được điểm.' });
+    const phone = msg.text.replace(/^\/diem\S*/, '').trim();
+    const text = phone ? await pointsText(env, deps.pancake, phone).catch((e) => `Lỗi đọc Pancake: ${e.message}`) : 'Gõ /diem kèm số điện thoại, ví dụ /diem 0912345678';
+    return tg(env, 'sendMessage', { chat_id: msg.chat.id, text });
   }
   if (msg?.text && /^\/webhook/.test(msg.text) && msg.chat) {
     if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới lấy được đường dẫn.' });
