@@ -1,3 +1,4 @@
+import { payCOD, payBank } from '../checkout.js';
 import React, { useEffect, useState } from 'react';
 import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
 import { api, money } from '../api.js';
@@ -44,16 +45,20 @@ export default function Cart() {
     try {
       // Chỉ tài khoản Zalo mới đặt được (503 = máy chủ chưa bật tài khoản: tạm cho đặt như cũ)
       if (!auth.loggedIn) await auth.login({ name: f.name, phone: f.phone }).catch((e) => { if (e.status !== 503) throw e; });
+      const items = cart.items.map((i) => ({ variationId: i.variationId, name: `${i.name} ${i.attrsText}`, quantity: i.quantity, racket: i.racket, print: i.print }));
+      // Thanh toán qua Zalo Checkout trước, khách xác nhận xong mới gửi đơn
+      const pay = payment === 'bank'
+        ? await payBank(grand, `MHS ${f.phone}`, `Đơn hàng Mạnh Hoàng Sport (${cart.count} sản phẩm)`)
+        : await payCOD({ items, promo: promo?.code, phone: f.phone });
       await api.order({
         customer: { name: f.name, phone: f.phone, address: f.address },
-        delivery, payment, note: f.note, promo: promo?.code,
-        items: cart.items.map((i) => ({ variationId: i.variationId, name: `${i.name} ${i.attrsText}`, quantity: i.quantity, racket: i.racket, print: i.print })),
+        delivery, payment, note: f.note, promo: promo?.code, items, zaloOrderId: pay.zaloOrderId,
       });
       cart.clear();
       openSnackbar({ text: 'Đặt hàng thành công! Shop sẽ liên hệ xác nhận qua Zalo.', type: 'success', duration: 4000 });
       nav('/', { replace: true });
     } catch (e) {
-      openSnackbar({ text: e.message, type: 'error' });
+      openSnackbar({ text: e.message, type: e.cancelled ? 'warning' : 'error' });
     } finally { setBusy(false); }
   }
 

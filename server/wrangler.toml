@@ -31,6 +31,8 @@ TRACK_STOCK = "0"
 REQUIRE_LOGIN = "1"
 # TẠM: Zalo đang lỗi đăng nhập (-1401) nên cho dùng số điện thoại làm tài khoản (người dùng đồng ý 21/12). Bỏ dòng dưới khi đăng nhập Zalo chạy.
 GUEST_LOGIN = "1"
+# Mini App ID (dùng khi báo kết quả thanh toán cho Zalo Checkout)
+ZMP_APP_ID = "2186714747217420091"
 
 [[secrets_store_secrets]]
 binding = "PANCAKE_API_KEY"
@@ -48,6 +50,12 @@ secret_name = "ZALO_APP_SECRET"
 binding = "TELEGRAM_BOT_TOKEN"
 store_id = "1ba8c02ec47546af90d98e9abcbe6041"
 secret_name = "TELEGRAM_BOT_TOKEN"
+
+# Private key của Zalo Checkout SDK (trang Checkout SDK > Cấu hình chung), dùng ký đơn thanh toán
+[[secrets_store_secrets]]
+binding = "ZALO_CHECKOUT_KEY"
+store_id = "1ba8c02ec47546af90d98e9abcbe6041"
+secret_name = "ZALO_CHECKOUT_KEY"
 
 # Cơ sở dữ liệu tài khoản khách (bảng trong server/migrations, tự cập nhật khi deploy)
 [[d1_databases]]

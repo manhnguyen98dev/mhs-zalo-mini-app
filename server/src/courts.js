@@ -20,6 +20,7 @@
 import { sessionUser, getUser } from './account.js';
 import { ADMIN_HTML } from './admin-page.js';
 import { applyPromo, recordUse } from './promo.js';
+import { linkOrder, settle } from './checkout.js';
 
 const HOLD_MIN = 10;
 const WEEKS = 4;
@@ -293,6 +294,8 @@ async function markPaid(env, deps, request, code) {
   const list = await rows(env, code, uid);
   if (list[0].status !== 'pending') return { ok: true, status: list[0].status };
   if (!list[0].paid_at && list[0].created_at < holdCutoff()) throw fail('Đã quá thời gian giữ sân, vui lòng đặt lại', 409);
+  const body = await request.json().catch(() => ({}));
+  if (body.zaloOrderId) await linkOrder(env, { zaloOrderId: String(body.zaloOrderId).slice(0, 64), kind: 'court', ref: code, method: 'BANK', amount: list[0].pay === 'full' ? list[0].amount : list[0].deposit });
   if (!list[0].paid_at) {
     await db(env).prepare('UPDATE court_bookings SET paid_at = ? WHERE code = ?').bind(Date.now(), code).run();
     list.forEach((r) => { r.paid_at = Date.now(); });
@@ -359,11 +362,20 @@ async function telegramWebhook(env, update, origin, deps) {
   if (String(cb.message?.chat?.id) !== chat) return tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: 'Nhóm này không quản lý lịch sân' });
   const [act, code] = cb.data.split(':');
   const by = [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(' ') || 'nhân viên';
+  if (act === 'pay') {
+    // Đơn shop chuyển khoản: báo Zalo Checkout là đã nhận tiền
+    await settle(env, 'shop', code, true);
+    const txt = `💰 Đã nhận tiền · ${by}`;
+    await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: txt });
+    if (cb.message) await tg(env, 'editMessageText', { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: `${cb.message.text}\n\n${txt}` });
+    return;
+  }
   const status = act === 'ok' ? 'confirmed' : 'cancelled';
   const r = await D.prepare("UPDATE court_bookings SET status = ? WHERE code = ? AND status = 'pending'").bind(status, code).run();
   const done = r.meta?.changes ? `${status === 'confirmed' ? '✅ Đã xác nhận' : '❌ Đã huỷ'} bởi ${by}` : 'Lịch này đã được xử lý trước đó';
   await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: done });
   if (cb.message) await tg(env, 'editMessageText', { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: `${cb.message.text}\n\n${done}` });
+  if (r.meta?.changes) await settle(env, 'court', code, status === 'confirmed');
   if (status === 'confirmed') await ensurePancake(env, deps, code);
 }
 
@@ -457,6 +469,7 @@ async function adminStatus(env, deps, body) {
   const code = s(body.code, 10);
   const status = body.status === 'confirmed' ? 'confirmed' : 'cancelled';
   await db(env).prepare("UPDATE court_bookings SET status = ? WHERE code = ? AND status IN ('pending','confirmed')").bind(status, code).run();
+  deps.ctx.waitUntil(settle(env, 'court', code, status === 'confirmed'));
   if (status === 'confirmed') deps.ctx.waitUntil(ensurePancake(env, deps, code));
   return { ok: true };
 }
@@ -514,10 +527,10 @@ export async function handleCourts(request, env, url, deps) {
 }
 
 // Gửi 1 tin vào nhóm nhân viên (dùng cho đơn hàng / đặt lịch dịch vụ). Lỗi thì bỏ qua, không ảnh hưởng đơn.
-export async function notifyText(env, text) {
+export async function notifyText(env, text, markup) {
   try {
     const chat = await staffChat(env);
-    if (chat) await tg(env, 'sendMessage', { chat_id: chat, text: String(text).slice(0, 4000), disable_web_page_preview: true });
+    if (chat) await tg(env, 'sendMessage', { chat_id: chat, text: String(text).slice(0, 4000), disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) });
   } catch (e) { console.error('Báo Telegram lỗi', e.message); }
 }
 

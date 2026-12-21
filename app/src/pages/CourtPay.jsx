@@ -1,3 +1,4 @@
+import { payBank } from '../checkout.js';
 import React, { useEffect, useState } from 'react';
 import { Page, Header, useNavigate, useParams, useSnackbar } from 'zmp-ui';
 import { api, money } from '../api.js';
@@ -27,10 +28,21 @@ export default function CourtPay() {
   const qr = qrUrl(bank, b.deposit, info);
   const mmss = `${String(Math.floor(left / 60000)).padStart(2, '0')}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
 
-  async function paid() {
+  // Khách đã quét mã QR ở trên bằng app ngân hàng (không qua popup Zalo)
+  async function paidByQR() {
     setBusy(true);
     try { await api.courtPaid(b.code); openSnackbar({ text: 'Đã báo shop. Shop sẽ kiểm tra và xác nhận qua Zalo.', type: 'success', duration: 4000 }); nav('/my-courts', { replace: true }); }
     catch (e) { openSnackbar({ text: e.message, type: 'error' }); }
+    finally { setBusy(false); }
+  }
+
+  async function paid() {
+    setBusy(true);
+    try {
+      // Mở popup chuyển khoản của Zalo (Checkout SDK); Zalo bản cũ thì báo đã chuyển như trước
+      const pay = await payBank(b.deposit, info, `Cọc sân ${b.code}`);
+      await api.courtPaid(b.code, pay.zaloOrderId); openSnackbar({ text: 'Đã báo shop. Shop sẽ kiểm tra và xác nhận qua Zalo.', type: 'success', duration: 4000 }); nav('/my-courts', { replace: true }); }
+    catch (e) { openSnackbar({ text: e.message, type: e.cancelled ? 'warning' : 'error' }); }
     finally { setBusy(false); }
   }
 
@@ -56,9 +68,12 @@ export default function CourtPay() {
               <div className="between" style={{ width: '100%', fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Số tiền</span><b className="price">{money(b.deposit)}</b></div>
               <div className="between" style={{ width: '100%', fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Nội dung</span><b>{info}</b></div>
             </div>
-            {!b.paid && <div className="note">Còn <b>{mmss}</b> để chuyển khoản. Chuyển xong bấm <b>Tôi đã chuyển khoản</b>, shop kiểm tra và xác nhận qua Zalo.</div>}
+            {!b.paid && <div className="note">Còn <b>{mmss}</b> để chuyển khoản. Bấm <b>Chuyển khoản</b> để mở app ngân hàng (đã điền sẵn số tiền), hoặc quét mã ở trên. Shop kiểm tra và xác nhận qua Zalo.</div>}
             {b.paid ? <span className="note">Bạn đã báo chuyển khoản. Shop đang kiểm tra.</span>
-              : <button className="btn big" disabled={busy} onClick={paid}>{busy ? 'Đang gửi…' : 'Tôi đã chuyển khoản'}</button>}
+              : <>
+                <button className="btn big" disabled={busy} onClick={paid}>{busy ? 'Đang mở…' : 'Chuyển khoản'}</button>
+                <button className="btn outline" disabled={busy} onClick={paidByQR}>Tôi đã chuyển bằng mã QR</button>
+              </>}
           </>
         )}
       </div>

@@ -15,6 +15,7 @@
 // rồi sửa hàm normalizeVariation() nếu lệch.
 
 import { handleAccount, sessionUser } from './account.js';
+import { codCheckout, vietQR, linkOrder, checkoutWebhook } from './checkout.js';
 import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos, bestAuto, pancakeProductPromos, withProductPromos, lineTotal } from './promo.js';
 import { handleCourts, notifyText, morningReport } from './courts.js';
 
@@ -460,6 +461,8 @@ async function createOrder(env, body, ctx) {
     ctx.waitUntil(notifyText(env, `⚠️ Đơn #${orderId}: Pancake tính ${pkTotal.toLocaleString('vi-VN')}đ, app báo khách ${total.toLocaleString('vi-VN')}đ. Kiểm tra lại khuyến mãi trên đơn.`));
   }
   if (promo) ctx.waitUntil(recordUse(env, promo, customer.phone, `O${orderId ?? Date.now()}`));
+  const zaloOrderId = body.zaloOrderId ? String(body.zaloOrderId).slice(0, 64) : null;
+  if (zaloOrderId && orderId) ctx.waitUntil(linkOrder(env, { zaloOrderId, kind: 'shop', ref: orderId, method: body.payment === 'bank' ? 'BANK' : 'COD', amount: total }));
   ctx.waitUntil(notifyText(env, [
     `🛒 ĐƠN MỚI TỪ ZALO MINI APP${orderId ? ` · #${orderId}` : ''}`,
     `Khách: ${customer.name} · ${customer.phone}`,
@@ -469,7 +472,8 @@ async function createOrder(env, body, ctx) {
     `Tạm tính: ${total.toLocaleString('vi-VN')}đ · ${pickup ? 'Nhận tại cửa hàng' : `Giao: ${customer.address}`}`,
     `Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`,
     body.note ? `Ghi chú: ${str(body.note, 300)}` : '',
-  ].filter(Boolean).join('\n')));
+    zaloOrderId && body.payment === 'bank' ? 'Khách đã chuyển khoản qua Zalo, kiểm tra tài khoản rồi bấm Đã nhận tiền.' : '',
+  ].filter(Boolean).join('\n'), zaloOrderId && body.payment === 'bank' && orderId ? { inline_keyboard: [[{ text: '✅ Đã nhận tiền', callback_data: `pay:${orderId}` }]] } : undefined));
   return { ok: true, orderId, total, discount: disc.discount };
 }
 
@@ -575,6 +579,23 @@ export default {
       } else if (request.method === 'POST' && (p === '/api/orders' || p === '/api/bookings') && env.REQUIRE_LOGIN === '1' && !(await sessionUser(env, request))) {
         // Chống đơn rác: chỉ tài khoản Zalo đã đăng nhập mới đặt được
         res = json({ error: 'Vui lòng đăng nhập Zalo để đặt hàng' }, 401);
+      } else if (request.method === 'POST' && (p === '/api/checkout/notify' || p === '/api/checkout/callback')) {
+        // Webhook của Zalo Checkout SDK
+        res = json(await checkoutWebhook(env, request, p.endsWith('notify') ? 'notify' : 'callback'));
+      } else if (request.method === 'GET' && p === '/api/checkout/qr') {
+        // Mã VietQR (chuỗi EMV) cho popup chuyển khoản của Zalo
+        const cfg = await appConfig(env, ctx);
+        const amount = Math.max(0, Math.round(Number(url.searchParams.get('amount')) || 0));
+        res = json({ qrContent: amount ? vietQR(cfg.bank, amount, url.searchParams.get('info') || '') : null }, 200, { 'cache-control': 'no-store' });
+      } else if (request.method === 'POST' && p === '/api/checkout/cod') {
+        // Tham số + mac cho Payment.createOrder (COD). null = chưa cài key, app đặt như cũ
+        const b = await request.json();
+        const priceOf = new Map();
+        for (const pr of await pricedProducts(env, ctx)) for (const v of pr.variations) priceOf.set(String(v.id), v);
+        const items = (Array.isArray(b.items) ? b.items.slice(0, 50) : []).map((it) => ({ variationId: it.variationId, quantity: Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1)) }));
+        const disc = await cartDiscounts(env, ctx, items, b.promo, String(b.phone || '').replace(/[\s.]/g, ''));
+        const item = items.map((it) => ({ id: it.variationId, amount: lineTotal(priceOf.get(String(it.variationId)) || {}, it.quantity) }));
+        res = json({ checkout: await codCheckout(env, { amount: disc.total, desc: 'Đơn hàng Mạnh Hoàng Sport', item, extra: { src: 'cart' } }) }, 200, { 'cache-control': 'no-store' });
       } else if (request.method === 'POST' && p === '/api/orders') {
         res = json(await createOrder(env, await request.json(), ctx));
       } else if (request.method === 'POST' && p === '/api/bookings') {

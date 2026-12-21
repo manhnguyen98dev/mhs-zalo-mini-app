@@ -42,11 +42,13 @@ export const api = {
   myOrders: (page = 1) => req(`/api/me/orders?page=${page}`),
   // Đặt sân
   courts: (date, weekdays) => req(`/api/courts?date=${date}${weekdays ? `&weekdays=${weekdays}` : ''}`),
+  checkoutCod: (body) => req('/api/checkout/cod', { method: 'POST', body: JSON.stringify(body) }),
+  checkoutQr: (amount, info) => req(`/api/checkout/qr?amount=${encodeURIComponent(amount)}&info=${encodeURIComponent(info || '')}`),
   cartQuote: (body) => req('/api/cart/quote', { method: 'POST', body: JSON.stringify(body) }),
   promoCheck: (body) => req('/api/promo/check', { method: 'POST', body: JSON.stringify(body) }),
   courtQuote: (body) => req('/api/courts/quote', { method: 'POST', body: JSON.stringify(body) }),
   courtBook: (body) => req('/api/courts/book', { method: 'POST', body: JSON.stringify(body) }),
-  courtPaid: (code) => req(`/api/courts/${code}/paid`, { method: 'POST', body: '{}' }),
+  courtPaid: (code, zaloOrderId) => req(`/api/courts/${code}/paid`, { method: 'POST', body: JSON.stringify({ zaloOrderId }) }),
   courtCancel: (code) => req(`/api/courts/${code}/cancel`, { method: 'POST', body: '{}' }),
   myCourts: () => req('/api/me/courts'),
 };
