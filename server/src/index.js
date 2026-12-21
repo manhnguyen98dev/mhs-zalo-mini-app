@@ -263,7 +263,7 @@ async function cartDiscounts(env, ctx, items, code, phone) {
     else { note = `Mã ${promo.code} không dùng chung với ${auto.name}, đã chọn khuyến mãi vì giảm nhiều hơn`; promo = null; }
   }
   const discount = Math.min(base.subtotal, (auto?.discount || 0) + (promo?.discount || 0));
-  return { subtotal: base.subtotal, auto, promo, promoError, note, hint, discount, total: base.subtotal - discount };
+  return { prices: base.prices, subtotal: base.subtotal, auto, promo, promoError, note, hint, discount, total: base.subtotal - discount };
 }
 
 // Giỏ hàng -> tạm tính + hàm tính phần tiền thuộc các danh mục (cho mã giới hạn danh mục)
@@ -274,7 +274,14 @@ async function cartBase(env, ctx, items) {
     const x = byId.get(String(it.variationId ?? it.variation_id));
     return x ? { price: (x.v.price || 0) * Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1)), cats: x.cats } : null;
   }).filter(Boolean);
+  // Giá hiện tại từng phân loại (đã gồm giá sale Pancake) để giỏ hàng cập nhật giá cũ lưu trong máy
+  const prices = {};
+  for (const it of Array.isArray(items) ? items.slice(0, 50) : []) {
+    const x = byId.get(String(it.variationId ?? it.variation_id));
+    if (x) prices[String(x.v.id)] = { price: x.v.price || 0, listPrice: x.v.listPrice || null, promoName: x.v.promoName || null };
+  }
   return {
+    prices,
     subtotal: lines.reduce((a, l) => a + l.price, 0),
     eligible: (cats) => lines.filter((l) => l.cats.some((c) => cats.has(c))).reduce((a, l) => a + l.price, 0),
   };

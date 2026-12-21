@@ -20,7 +20,7 @@ export default function Cart() {
   const [q, setQ] = useState(null);
   const itemsKey = JSON.stringify(cart.items.map((i) => [i.variationId, i.quantity]));
   const loadQuote = (c) => api.cartQuote({ code: c || undefined, phone: f.phone, items: cart.items.map((i) => ({ variationId: i.variationId, quantity: i.quantity })) })
-    .then(setQ).catch(() => setQ(null));
+    .then((r) => { setQ(r); if (r?.prices) cart.syncPrices(r.prices); }).catch(() => setQ(null));
   useEffect(() => { if (cart.items.length) loadQuote(code); }, [itemsKey, code]);
   const promo = q?.promo || null;
   const discount = q?.discount || 0;
@@ -62,7 +62,7 @@ export default function Cart() {
   );
 
   return (
-    <Page className="page" style={{ paddingBottom: 96 }}>
+    <Page className="page" style={{ paddingBottom: 170 }}>
       <Header title={`Giỏ hàng (${cart.count})`} showBackIcon={false} />
       <div className="pad" style={{ gap: 10, padding: '12px 16px' }}>
         <div className="box">
@@ -74,8 +74,12 @@ export default function Cart() {
                 {i.attrsText && <span className="muted">{i.attrsText}</span>}
                 {i.racket && <span className="muted">Căng {i.racket.string}, {i.racket.kg.toFixed(1)} kg</span>}
                 {i.print && <span className="muted">In áo: {i.print.template}</span>}
+                {i.promoName && <span style={{ fontSize: 12, color: 'var(--red)' }}>🎁 {i.promoName}</span>}
                 <div className="between">
-                  <span className="price">{money(i.price)}</span>
+                  <span className="row" style={{ gap: 6, alignItems: 'baseline' }}>
+                    <span className="price">{money(i.price)}</span>
+                    {i.listPrice > i.price && <s className="muted" style={{ fontSize: 12 }}>{money(i.listPrice)}</s>}
+                  </span>
                   <div className="row" style={{ gap: 8 }}>
                     <button className="step" style={{ width: 32, height: 32 }} onClick={() => cart.setQty(i.key, i.quantity - 1)} aria-label="Giảm">−</button>
                     <b>{i.quantity}</b>
@@ -121,7 +125,8 @@ export default function Cart() {
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Phí giao hàng</span><span>{delivery === 'ship' ? 'Shop báo khi xác nhận' : 'Miễn phí'}</span></div>
         </div>
       </div>
-      <div className="bar">
+      {/* đặt trên thanh menu dưới (giỏ hàng là 1 tab nên menu vẫn hiện) */}
+      <div className="bar" style={{ bottom: 'calc(64px + env(safe-area-inset-bottom))', paddingBottom: 12 }}>
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}><span className="muted">Tổng tiền hàng</span><span className="price" style={{ fontSize: 19, fontWeight: 800 }}>{money(grand)}</span></div>
         <button className="btn big" style={{ padding: '0 28px' }} disabled={busy} onClick={submit}>{busy ? 'Đang gửi…' : auth.loggedIn ? 'Đặt hàng' : 'Đăng nhập Zalo & đặt'}</button>
       </div>

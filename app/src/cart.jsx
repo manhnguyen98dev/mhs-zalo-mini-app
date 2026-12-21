@@ -25,6 +25,20 @@ export function CartProvider({ children }) {
       });
     },
     setQty(key, q) { setItems((xs) => (q <= 0 ? xs.filter((x) => x.key !== key) : xs.map((x) => (x.key === key ? { ...x, quantity: q } : x)))); },
+    // Cập nhật giá theo máy chủ (giá sale mới)
+    syncPrices(prices) {
+      setItems((xs) => {
+        let changed = false;
+        const next = xs.map((x) => {
+          const p = prices?.[String(x.variationId)];
+          if (!p) return x;
+          if (x.price === p.price && (x.listPrice || null) === (p.listPrice || null) && (x.promoName || null) === (p.promoName || null)) return x;
+          changed = true;
+          return { ...x, price: p.price, listPrice: p.listPrice, promoName: p.promoName };
+        });
+        return changed ? next : xs;
+      });
+    },
     clear() { setItems([]); },
   }), [items]);
 
