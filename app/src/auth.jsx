@@ -27,10 +27,16 @@ export function AuthProvider({ children }) {
     user, addresses, ready,
     loggedIn: !!user,
     defaultAddress: addresses.find((a) => a.isDefault) || addresses[0] || null,
-    async login() {
-      try { await authorize({ scopes: ['scope.userInfo'] }); } catch { /* khách từ chối: vẫn đăng nhập được, chỉ thiếu tên/ảnh */ }
-      const accessToken = await getAccessToken();
-      const d = await api.login(accessToken);
+    // guest = { name, phone }: nếu đăng nhập Zalo lỗi và máy chủ cho phép (tạm), dùng số điện thoại làm tài khoản
+    async login(guest) {
+      let d;
+      try {
+        try { await authorize({ scopes: ['scope.userInfo'] }); } catch { /* khách từ chối: vẫn đăng nhập được, chỉ thiếu tên/ảnh */ }
+        d = await api.login(await getAccessToken());
+      } catch (e) {
+        if (!guest?.phone || e.status === 503) throw e;
+        try { d = await api.guest(guest); } catch (g) { throw g.status === 403 ? e : g; }
+      }
       save(d.token); setUser(d.user);
       await refresh();
       return d.user;

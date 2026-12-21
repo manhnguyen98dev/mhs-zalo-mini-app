@@ -1,6 +1,7 @@
 // Tài khoản khách (giai đoạn 1): đăng nhập Zalo, số điện thoại, địa chỉ lưu sẵn, lịch sử đơn.
 //
 //   POST   /api/auth/login        { accessToken }               -> { token, user }
+//   POST   /api/auth/guest        { phone, name }  (tạm, khi GUEST_LOGIN="1") -> { token, user }
 //   POST   /api/auth/phone        { accessToken, phoneToken }   -> { user }
 //   GET    /api/me                                              -> { user, addresses }
 //   POST   /api/me/addresses      { id?, name, phone, address, isDefault }
@@ -90,6 +91,21 @@ async function login(env, body) {
   return { token: await makeToken(env, uid), user: publicUser(await getUser(env, uid)) };
 }
 
+// TẠM (GUEST_LOGIN="1"): khi đăng nhập Zalo lỗi, cho khách dùng số điện thoại làm tài khoản để vẫn đặt được.
+// Tài khoản khách có id "g<số điện thoại>". Tắt bằng cách bỏ GUEST_LOGIN trong wrangler.toml.
+async function guestLogin(env, body) {
+  if (env.GUEST_LOGIN !== '1') throw fail('Vui lòng đăng nhập Zalo', 403);
+  const phone = localPhone(s(body.phone, 20));
+  if (!/^0\d{9}$/.test(phone)) throw fail('Nhập số điện thoại hợp lệ để tiếp tục');
+  const uid = `g${phone}`;
+  const now = Date.now();
+  await db(env).prepare(
+    `INSERT INTO users (id, name, avatar, phone, created_at, updated_at) VALUES (?1, ?2, '', ?3, ?4, ?4)
+     ON CONFLICT(id) DO UPDATE SET name = CASE WHEN ?2 != '' THEN ?2 ELSE name END, updated_at = ?4`,
+  ).bind(uid, s(body.name, 80), phone, now).run();
+  return { token: await makeToken(env, uid), user: publicUser(await getUser(env, uid)) };
+}
+
 async function savePhone(env, uid, body) {
   const accessToken = s(body.accessToken, 2000);
   const code = s(body.phoneToken, 2000);
@@ -175,6 +191,7 @@ export async function handleAccount(request, env, url, { json, pancake }) {
   const p = url.pathname;
   const m = request.method;
   if (m === 'POST' && p === '/api/auth/login') return json(await login(env, await request.json()));
+  if (m === 'POST' && p === '/api/auth/guest') return json(await guestLogin(env, await request.json()));
   if (!p.startsWith('/api/me') && p !== '/api/auth/phone') return undefined;
 
   const uid = await sessionUser(env, request);

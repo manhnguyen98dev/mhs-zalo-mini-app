@@ -29,6 +29,8 @@ CACHE_SECONDS = "300"
 TRACK_STOCK = "0"
 # "1" = chỉ tài khoản Zalo đã đăng nhập mới đặt hàng / đặt lịch được (chống đơn rác)
 REQUIRE_LOGIN = "1"
+# TẠM: Zalo đang lỗi đăng nhập (-1401) nên cho dùng số điện thoại làm tài khoản (người dùng đồng ý 21/12). Bỏ dòng dưới khi đăng nhập Zalo chạy.
+GUEST_LOGIN = "1"
 
 [[secrets_store_secrets]]
 binding = "PANCAKE_API_KEY"

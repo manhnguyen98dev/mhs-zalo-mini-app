@@ -33,6 +33,7 @@ export const api = {
   order: (body) => req('/api/orders', { method: 'POST', body: JSON.stringify(body) }),
   booking: (body) => req('/api/bookings', { method: 'POST', body: JSON.stringify(body) }),
   // Tài khoản khách
+  guest: (body) => req('/api/auth/guest', { method: 'POST', body: JSON.stringify(body) }),
   login: (accessToken) => req('/api/auth/login', { method: 'POST', body: JSON.stringify({ accessToken }) }),
   phone: (accessToken, phoneToken) => req('/api/auth/phone', { method: 'POST', body: JSON.stringify({ accessToken, phoneToken }) }),
   me: () => req('/api/me'),

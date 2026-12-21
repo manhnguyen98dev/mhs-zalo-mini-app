@@ -102,7 +102,7 @@ export default function Courts() {
     if (monthly && !weekdays.length) return openSnackbar({ text: 'Chọn ít nhất 1 thứ trong tuần', type: 'warning' });
     setBusy(true);
     try {
-      if (!auth.loggedIn) await auth.login();
+      if (!auth.loggedIn) await auth.login({ name: '', phone });
       const b = await api.courtBook({ slots, kind, pay, weekdays, note, phone, name: auth.user?.name, promo: quote?.promo?.code });
       nav(`/court-pay/${b.code}`);
     } catch (e) {

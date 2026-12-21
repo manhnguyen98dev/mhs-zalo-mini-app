@@ -35,7 +35,7 @@ export default function Booking() {
     setBusy(true);
     try {
       // Chỉ tài khoản Zalo mới đặt được (503 = máy chủ chưa bật tài khoản: tạm cho đặt như cũ)
-      if (!auth.loggedIn) await auth.login().catch((e) => { if (e.status !== 503) throw e; });
+      if (!auth.loggedIn) await auth.login({ name, phone }).catch((e) => { if (e.status !== 503) throw e; });
       await api.booking({
         service: svc, time, date, customer: { name, phone },
         racket: svc === 'racket' ? { string: str, kg: kg / 10, count } : undefined,
