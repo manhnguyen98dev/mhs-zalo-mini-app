@@ -497,7 +497,7 @@ async function createOrder(env, body, ctx) {
     `Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`,
     body.note ? `Ghi chú: ${str(body.note, 300)}` : '',
     pointsLine,
-    zaloOrderId && body.payment === 'bank' ? `Khách đã chuyển khoản qua Zalo${payCode ? ` (nội dung ${payCode})` : ''}. Nếu đã nối SePay, bot tự báo khi tiền về; chưa thì kiểm tra tài khoản rồi bấm Đã nhận tiền.` : '',
+    zaloOrderId && body.payment === 'bank' ? `Khách đã chuyển khoản qua Zalo${payCode ? ` (nội dung ${payCode})` : ''}, kiểm tra tài khoản rồi bấm Đã nhận tiền.` : '',
   ].filter(Boolean).join('\n'), zaloOrderId && body.payment === 'bank' && orderId ? { inline_keyboard: [[{ text: '✅ Đã nhận tiền', callback_data: `pay:${orderId}` }]] } : undefined));
   return { ok: true, orderId, total, discount: disc.discount };
 }
