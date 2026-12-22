@@ -14,6 +14,10 @@ on:
         type: choice
         options: [both, server, app]
         default: both
+      testing:
+        description: 'App: tạo bản Testing để gửi Zalo duyệt (bỏ trống = bản Development)'
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy
@@ -101,4 +105,4 @@ jobs:
           } > .env
       - run: npm run build
       - name: Deploy Zalo Mini App
-        run: npx --yes zmp-cli@latest deploy --passive --existing --desc "GitHub ${GITHUB_SHA::7}"
+        run: npx --yes zmp-cli@latest deploy --passive --existing ${{ inputs.testing && '--testing' || '' }} --desc "${{ inputs.testing && 'Bản gửi duyệt' || 'GitHub' }} ${GITHUB_SHA::7}"
