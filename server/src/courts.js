@@ -23,6 +23,7 @@ import { applyPromo, recordUse } from './promo.js';
 import { linkOrder, settle } from './checkout.js';
 import { webhookUrl } from './orders-sync.js';
 import { pointsText } from './points.js';
+import { sepaySetupText } from './sepay.js';
 
 const HOLD_MIN = 10;
 const WEEKS = 4;
@@ -363,6 +364,10 @@ async function telegramWebhook(env, update, origin, deps) {
     const phone = msg.text.replace(/^\/diem\S*/, '').trim();
     const text = phone ? await pointsText(env, deps.pancake, phone).catch((e) => `Lỗi đọc Pancake: ${e.message}`) : 'Gõ /diem kèm số điện thoại, ví dụ /diem 0912345678';
     return tg(env, 'sendMessage', { chat_id: msg.chat.id, text });
+  }
+  if (msg?.text && /^\/sepay/.test(msg.text) && msg.chat) {
+    if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới lấy được thông tin.' });
+    return tg(env, 'sendMessage', { chat_id: msg.chat.id, disable_web_page_preview: true, text: await sepaySetupText(env, origin) });
   }
   if (msg?.text && /^\/webhook/.test(msg.text) && msg.chat) {
     if (String(msg.chat.id) !== (await staffChat(env))) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Chỉ nhóm nhân viên đã gắn (/lichsan) mới lấy được đường dẫn.' });
@@ -719,4 +724,34 @@ async function reportCommand(env, deps, text) {
   if (/thang/.test(arg)) return salesReport(env, deps, `${today.slice(0, 7)}-01`, today, 'BÁO CÁO THÁNG NÀY');
   if (/truoc/.test(arg)) { const to = addDays(monday(today), -1); return salesReport(env, deps, addDays(to, -6), to, 'BÁO CÁO TUẦN TRƯỚC'); }
   return salesReport(env, deps, monday(today), today, 'BÁO CÁO TUẦN NÀY');
+}
+
+// SePay báo tiền vào có mã lịch trong nội dung: đủ tiền cọc thì tự xác nhận, thiếu / lịch đã huỷ thì báo nhân viên
+export async function courtPaidByBank(env, deps, code, amount, last = amount) {
+  const D = db(env);
+  const { results: list } = await D.prepare('SELECT * FROM court_bookings WHERE code = ? ORDER BY date, court').bind(code).all();
+  if (!list.length) return;
+  const f = list[0];
+  const who = `${f.name} ${f.phone}`;
+  if (f.status === 'cancelled' || (f.status === 'pending' && !f.paid_at && f.created_at < holdCutoff())) {
+    await notifyText(env, `⚠️ Nhận ${vnd(last)} cho lịch ${code} (${who}) nhưng lịch đã huỷ hoặc hết thời gian giữ sân. Kiểm tra sân còn trống rồi liên hệ khách.`);
+    return;
+  }
+  if (f.status === 'confirmed') {
+    await notifyText(env, `💰 Nhận thêm ${vnd(last)} cho lịch ${code} (${who}), lịch đã xác nhận trước đó.`);
+    return;
+  }
+  if (amount < f.deposit) {
+    await notifyText(env, `⚠️ Lịch ${code} (${who}): đã nhận tổng ${vnd(amount)}, thiếu ${vnd(f.deposit - amount)} so với ${vnd(f.deposit)}. Chưa tự xác nhận, nhân viên kiểm tra.`);
+    return;
+  }
+  const now = Date.now();
+  if (!f.paid_at) await D.prepare('UPDATE court_bookings SET paid_at = ? WHERE code = ?').bind(now, code).run();
+  const r = await D.prepare("UPDATE court_bookings SET status = 'confirmed' WHERE code = ? AND status = 'pending'").bind(code).run();
+  if (!r.meta?.changes) return;
+  const chat = await staffChat(env);
+  if (chat && f.tg_message_id) await tg(env, 'editMessageReplyMarkup', { chat_id: chat, message_id: f.tg_message_id, reply_markup: { inline_keyboard: [] } });
+  await notifyText(env, [`✅ TỰ XÁC NHẬN LỊCH ${code}: đã nhận ${vnd(amount)} (SePay)`, describe(list), `Khách: ${who}`].join('\n'));
+  await settle(env, 'court', code, true);
+  await ensurePancake(env, deps, code);
 }

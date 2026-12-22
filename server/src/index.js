@@ -20,6 +20,7 @@ import { parsePromos, applyPromo, recordUse, pancakeVouchers, pancakeAutoPromos,
 import { handleCourts, notifyText, morningReport, courtReminders, weeklyReport } from './courts.js';
 import { trackOrder, pancakeWebhook, syncOpenOrders } from './orders-sync.js';
 import { findCustomer } from './points.js';
+import { sepayWebhook, claimPayCode, PAY_CODE } from './sepay.js';
 
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
@@ -444,6 +445,8 @@ async function createOrder(env, body, ctx) {
   const pickup = body.delivery === 'store';
   notes.push(pickup ? 'Nhận tại cửa hàng' : 'Giao tận nơi');
   notes.push(`Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`);
+  const payCode = body.payment === 'bank' && PAY_CODE.test(String(body.payCode || '')) ? String(body.payCode) : null;
+  if (payCode) notes.push(`Nội dung chuyển khoản: ${payCode}`);
   if (body.note) notes.push(`Ghi chú khách: ${str(body.note, 500)}`);
   // Khách muốn dùng điểm tích lũy Pancake (chỉ khi trả tiền mặt): nhân viên trừ điểm trên POS khi xác nhận
   let pointsLine = '';
@@ -480,6 +483,7 @@ async function createOrder(env, body, ctx) {
     ctx.waitUntil(notifyText(env, `⚠️ Đơn #${orderId}: Pancake tính ${pkTotal.toLocaleString('vi-VN')}đ, app báo khách ${total.toLocaleString('vi-VN')}đ. Kiểm tra lại khuyến mãi trên đơn.`));
   }
   if (promo) ctx.waitUntil(recordUse(env, promo, customer.phone, `O${orderId ?? Date.now()}`));
+  if (payCode && orderId) ctx.waitUntil(claimPayCode(env, payCode, orderId, total).catch((e) => console.error('Lưu mã chuyển khoản lỗi', e.message)));
   if (orderId) ctx.waitUntil(trackOrder(env, { id: orderId, phone: customer.phone, total }).catch((e) => console.error('Lưu đơn theo dõi lỗi', e.message)));
   const zaloOrderId = body.zaloOrderId ? String(body.zaloOrderId).slice(0, 64) : null;
   if (zaloOrderId && orderId) ctx.waitUntil(linkOrder(env, { zaloOrderId, kind: 'shop', ref: orderId, method: body.payment === 'bank' ? 'BANK' : 'COD', amount: total }));
@@ -493,7 +497,7 @@ async function createOrder(env, body, ctx) {
     `Thanh toán: ${body.payment === 'bank' ? 'Chuyển khoản' : 'Tiền mặt khi nhận'}`,
     body.note ? `Ghi chú: ${str(body.note, 300)}` : '',
     pointsLine,
-    zaloOrderId && body.payment === 'bank' ? 'Khách đã chuyển khoản qua Zalo, kiểm tra tài khoản rồi bấm Đã nhận tiền.' : '',
+    zaloOrderId && body.payment === 'bank' ? `Khách đã chuyển khoản qua Zalo${payCode ? ` (nội dung ${payCode})` : ''}. Nếu đã nối SePay, bot tự báo khi tiền về; chưa thì kiểm tra tài khoản rồi bấm Đã nhận tiền.` : '',
   ].filter(Boolean).join('\n'), zaloOrderId && body.payment === 'bank' && orderId ? { inline_keyboard: [[{ text: '✅ Đã nhận tiền', callback_data: `pay:${orderId}` }]] } : undefined));
   return { ok: true, orderId, total, discount: disc.discount };
 }
@@ -540,6 +544,10 @@ export default {
     try {
       let res = await handleCourts(request, env, url, { json, pancake, appConfig, promos, allProducts, orderSourceId, plain, ctx })
         || await handleAccount(request, env, url, { json, pancake, appConfig, ctx });
+      if (!res && request.method === 'POST' && p === '/api/sepay/webhook') {
+        const r = await sepayWebhook(env, { json, pancake, appConfig, promos, allProducts, orderSourceId, plain, ctx }, request);
+        res = json(r.body, r.status);
+      }
       if (!res && request.method === 'POST' && p.startsWith('/api/pancake/webhook/')) {
         const r = await pancakeWebhook(env, { pancake, ctx }, request, p.split('/').pop());
         res = json(r.body, r.status);

@@ -51,12 +51,14 @@ export default function Cart() {
       if (!auth.loggedIn) await auth.login({ name: f.name, phone: f.phone }).catch((e) => { if (e.status !== 503) throw e; });
       const items = cart.items.map((i) => ({ variationId: i.variationId, name: `${i.name} ${i.attrsText}`, quantity: i.quantity, racket: i.racket, print: i.print }));
       // Thanh toán qua Zalo Checkout trước, khách xác nhận xong mới gửi đơn
+      // Mã nội dung chuyển khoản riêng cho đơn này: SePay đọc mã để tự xác nhận tiền về
+      const payCode = payment === 'bank' ? `DH${Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, '0')}` : undefined;
       const pay = payment === 'bank'
-        ? await payBank(grand, `MHS ${f.phone}`, `Đơn hàng Mạnh Hoàng Sport (${cart.count} sản phẩm)`)
+        ? await payBank(grand, payCode, `Đơn hàng Mạnh Hoàng Sport (${cart.count} sản phẩm)`)
         : await payCOD({ items, promo: promo?.code, phone: f.phone });
       await api.order({
         customer: { name: f.name, phone: f.phone, address: f.address },
-        delivery, payment, note: f.note, promo: promo?.code, items, zaloOrderId: pay.zaloOrderId,
+        delivery, payment, note: f.note, promo: promo?.code, items, zaloOrderId: pay.zaloOrderId, payCode,
         usePoints: usePoints && payment === 'cod' && pts?.points > 0 ? true : undefined,
       });
       cart.clear();
