@@ -415,7 +415,7 @@ export async function orderSourceId(env, ctx) { return (await orderSourceInfo(en
 // Các mã nguồn coi là "đơn từ app" khi khuyến mãi Pancake giới hạn nguồn đơn (nguồn app + nguồn cha)
 async function orderSourceMatch(env, ctx) { const i = await orderSourceInfo(env, ctx); return i.id == null ? [] : [i.id, ...i.parents].map(String); }
 
-async function createOrder(env, body, ctx) {
+async function createOrder(env, body, ctx, uid = null) {
   const customer = checkCustomer(body.customer);
   // Giá lấy lại ở server, không tin giá app gửi lên
   const priceOf = new Map();
@@ -450,7 +450,7 @@ async function createOrder(env, body, ctx) {
   if (body.note) notes.push(`Ghi chú khách: ${str(body.note, 500)}`);
   // Khách muốn dùng điểm tích lũy Pancake (chỉ khi trả tiền mặt): nhân viên trừ điểm trên POS khi xác nhận
   let pointsLine = '';
-  if (body.usePoints && body.payment !== 'bank') {
+  if (body.usePoints && uid && !String(uid).startsWith('g') && body.payment !== 'bank') {
     const c = await findCustomer(env, pancake, customer.phone).catch(() => null);
     const pts = Math.floor(Number(c?.reward_point) || 0);
     if (pts > 0) pointsLine = `⭐ Khách muốn dùng điểm tích lũy (đang có ${pts.toLocaleString('vi-VN')} điểm): trừ điểm trên POS khi xác nhận đơn`;
@@ -484,7 +484,7 @@ async function createOrder(env, body, ctx) {
   }
   if (promo) ctx.waitUntil(recordUse(env, promo, customer.phone, `O${orderId ?? Date.now()}`));
   if (payCode && orderId) ctx.waitUntil(claimPayCode(env, payCode, orderId, total).catch((e) => console.error('Lưu mã chuyển khoản lỗi', e.message)));
-  if (orderId) ctx.waitUntil(trackOrder(env, { id: orderId, phone: customer.phone, total }).catch((e) => console.error('Lưu đơn theo dõi lỗi', e.message)));
+  if (orderId) ctx.waitUntil(trackOrder(env, { id: orderId, phone: customer.phone, total, userId: uid }).catch((e) => console.error('Lưu đơn theo dõi lỗi', e.message)));
   const zaloOrderId = body.zaloOrderId ? String(body.zaloOrderId).slice(0, 64) : null;
   if (zaloOrderId && orderId) ctx.waitUntil(linkOrder(env, { zaloOrderId, kind: 'shop', ref: orderId, method: body.payment === 'bank' ? 'BANK' : 'COD', amount: total }));
   ctx.waitUntil(notifyText(env, [
@@ -638,7 +638,7 @@ export default {
         const item = items.map((it) => ({ id: it.variationId, amount: lineTotal(priceOf.get(String(it.variationId)) || {}, it.quantity) }));
         res = json({ checkout: await codCheckout(env, { amount: disc.total, desc: 'Đơn hàng Mạnh Hoàng Sport', item, extra: { src: 'cart' } }) }, 200, { 'cache-control': 'no-store' });
       } else if (request.method === 'POST' && p === '/api/orders') {
-        res = json(await createOrder(env, await request.json(), ctx));
+        res = json(await createOrder(env, await request.json(), ctx, await sessionUser(env, request)));
       } else if (request.method === 'POST' && p === '/api/bookings') {
         res = json(await createBooking(env, await request.json(), ctx));
       } else {

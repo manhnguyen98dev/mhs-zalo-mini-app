@@ -71,7 +71,7 @@ export const localPhone = (p) => {
   return d;
 };
 
-const publicUser = (u) => u && { id: u.id, name: u.name, avatar: u.avatar, phone: u.phone || null };
+const publicUser = (u) => u && { id: u.id, name: u.name, avatar: u.avatar, phone: u.phone || null, guest: String(u.id).startsWith('g') || undefined };
 const publicAddr = (a) => ({ id: a.id, name: a.name, phone: a.phone, address: a.address, isDefault: !!a.is_default });
 
 export async function getUser(env, uid) {
@@ -99,7 +99,8 @@ async function guestLogin(env, body) {
   if (env.GUEST_LOGIN !== '1') throw fail('Vui lòng đăng nhập Zalo', 403);
   const phone = localPhone(s(body.phone, 20));
   if (!/^0\d{9}$/.test(phone)) throw fail('Nhập số điện thoại hợp lệ để tiếp tục');
-  const uid = `g${phone}`;
+  // Tài khoản tạm theo máy (không theo SĐT): người khác gõ cùng số cũng không xem được đơn, địa chỉ, điểm
+  const uid = `g${[...crypto.getRandomValues(new Uint8Array(9))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
   const now = Date.now();
   await db(env).prepare(
     `INSERT INTO users (id, name, avatar, phone, created_at, updated_at) VALUES (?1, ?2, '', ?3, ?4, ?4)
@@ -164,12 +165,22 @@ const STATUS = {
 };
 const GROUP = (st) => ([3, 16].includes(st) ? 'done' : [6, 4, 5, 15].includes(st) ? 'cancel' : 'open');
 
+export const isGuest = (uid) => String(uid || '').startsWith('g');
+
 async function orderHistory(env, uid, url, pancake) {
   const u = await getUser(env, uid);
   if (!u?.phone) return { items: [], page: 1, more: false, needPhone: true };
   const page = Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1);
-  const d = await pancake(env, '/orders', { query: { search: u.phone, page_size: 20, page_number: page } });
-  const list = (d.data || []).filter((o) => localPhone(o.bill_phone_number) === u.phone && o.status !== 7);
+  let d; let list;
+  if (isGuest(uid)) {
+    // Tài khoản tạm (chưa xác thực qua Zalo): chỉ đơn đặt từ tài khoản này, không tìm theo SĐT
+    const { results } = await env.DB.prepare('SELECT order_id FROM app_orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 20 OFFSET ?').bind(uid, (page - 1) * 20).all();
+    list = (await Promise.all(results.map((r) => pancake(env, `/orders/${r.order_id}`).then((x) => x.data ?? x).catch(() => null)))).filter((o) => o?.id != null && o.status !== 7);
+    d = { data: results };
+  } else {
+    d = await pancake(env, '/orders', { query: { search: u.phone, page_size: 20, page_number: page } });
+    list = (d.data || []).filter((o) => localPhone(o.bill_phone_number) === u.phone && o.status !== 7);
+  }
   const items = list.map((o) => ({
     id: o.id,
     date: o.inserted_at || o.created_at || null,
@@ -218,6 +229,7 @@ export async function handleAccount(request, env, url, deps) {
   const del = /^\/api\/me\/addresses\/(\d+)$/.exec(p);
   if (m === 'DELETE' && del) return json(await deleteAddress(env, uid, Number(del[1])));
   if (m === 'GET' && p === '/api/me/points') {
+    if (isGuest(uid)) return json({ guest: true, points: 0, logs: [] });
     const u = await getUser(env, uid);
     if (!u?.phone) return json({ needPhone: true, points: 0, logs: [] });
     const cfg = deps.appConfig ? await deps.appConfig(env, deps.ctx).catch(() => ({})) : {};

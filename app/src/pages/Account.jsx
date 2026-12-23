@@ -21,7 +21,7 @@ export default function Account() {
   // Điểm tích lũy (điểm Pancake, cộng chung khi mua tại cửa hàng)
   const [pts, setPts] = useState(null);
   const [showLogs, setShowLogs] = useState(false);
-  useEffect(() => { if (auth.user?.phone) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
+  useEffect(() => { if (auth.user?.phone && !auth.user?.guest) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
   const run = (fn) => async () => {
     setBusy(true);
     try { await fn(); } catch (e) { openSnackbar({ text: e.message || 'Có lỗi, thử lại sau', type: 'error' }); } finally { setBusy(false); }
@@ -64,7 +64,7 @@ export default function Account() {
               : <button className="btn outline" style={{ height: 34, alignSelf: 'flex-start' }} disabled={busy} onClick={run(auth.sharePhone)}>Liên kết số điện thoại</button>}
           </div>
         </div>
-        {user.phone && pts && (
+        {user.phone && pts && !pts.guest && (
           <div className="box" style={{ gap: 6 }}>
             <div className="between">
               <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -84,6 +84,7 @@ export default function Account() {
             ))}
           </div>
         )}
+        {user.guest && <span className="note">Bạn đang dùng tài khoản khách theo máy này: xem được đơn và lịch sân đã đặt trên máy. Điểm tích lũy và lịch sử mua theo số điện thoại sẽ hiện khi đăng nhập Zalo.</span>}
         {!user.phone && <span className="note">Liên kết số điện thoại Zalo để xem lại đơn đã mua và điền sẵn khi đặt hàng.</span>}
         <div className="box" style={{ gap: 0, paddingTop: 2, paddingBottom: 2 }}>
           <Row title="Đơn hàng của tôi" sub="Theo dõi đơn, mua lại nhanh" onClick={() => nav('/orders')} />

@@ -19,7 +19,7 @@ export default function Cart() {
   const [usePoints, setUsePoints] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const auth = useAuth();
-  useEffect(() => { if (auth.user?.phone) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
+  useEffect(() => { if (auth.user?.phone && !auth.user?.guest) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
   // Máy chủ tính khuyến mãi tự động (Pancake) + mã giảm giá cho giỏ hiện tại
   const [code, setCode] = useState('');
   const [q, setQ] = useState(null);

@@ -12,12 +12,12 @@ export const CANCEL = new Set([4, 5, 6, 7, 15]); // Đang hoàn, Đã hoàn, Đ�
 const FINAL = (st) => DONE.has(st) || CANCEL.has(st);
 const localPhone = (p) => String(p || '').replace(/\D/g, '').replace(/^84/, '0');
 
-export async function trackOrder(env, { id, phone, total, status = 0 }) {
+export async function trackOrder(env, { id, phone, total, status = 0, userId = null }) {
   if (!env.DB || id == null) return;
   const now = Date.now();
   await env.DB.prepare(
-    'INSERT OR IGNORE INTO app_orders (order_id, phone, total, status, created_at, updated_at, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).bind(String(id), localPhone(phone), Math.round(Number(total) || 0), status, now, now, now).run();
+    'INSERT OR IGNORE INTO app_orders (order_id, phone, total, status, created_at, updated_at, checked_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).bind(String(id), localPhone(phone), Math.round(Number(total) || 0), status, now, now, now, userId).run();
 }
 
 // Nhận 1 đơn Pancake (từ webhook hoặc kiểm tra định kỳ). Trả về true nếu trạng thái đổi.
