@@ -160,7 +160,7 @@ export default function Product() {
             <label className="lbl">Loại cước<select className="in" value={str} onChange={(e) => setStr(e.target.value)}>{STRINGS.map((s) => <option key={s} value={s}>{strPrice(s) ? `${s} · ${money(strPrice(s))}` : s}</option>)}</select></label>
             <KgPicker value={kg} onChange={setKg} />
             <span className="note warn" style={{ background: '#FFF3D1', color: '#7A5600', fontWeight: 500 }}>{strItem(str)
-              ? <>Cước <b>{str}: {money(strItem(str).price)}</b> được thêm vào giỏ cùng vợt. Miễn phí công căng.</>
+              ? <>Cước <b>{str}: {money(strItem(str).price)}</b> được thêm vào giỏ cùng vợt, miễn phí công căng.<br />Vợt + cước: <b>{money(((price || 0) + strItem(str).price) * qty)}</b>{qty > 1 ? ` (${qty} cây)` : ''}</>
               : strPrice(str)
               ? <>Tiền cước <b>{str}: {money(strPrice(str))}</b> (miễn phí công căng khi mua vợt), chưa gồm trong giá vợt, thanh toán khi nhận vợt.</>
               : <>⚠️ Miễn phí công căng, nhưng <b>tiền cước tính riêng</b>, chưa cộng vào giá vợt. Shop báo giá cước qua Zalo khi xác nhận đơn.</>}</span>
