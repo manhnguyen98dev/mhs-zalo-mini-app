@@ -28,13 +28,13 @@ export default function Cart() {
   const asItem = (n) => !!strList?.find((x) => x.name === n && x.variationId);
   // Máy chủ tự cộng tiền cước vào tạm tính: thêm dòng cước Pancake còn thiếu (q.added) hoặc tính theo giá sheet (q.stringFee)
   const loose = cart.items.filter((i) => i.racket && !asItem(i.racket.string));
-  const added = q?.added || [];
-  const stringFee = (q?.stringFee || 0) + added.reduce((a, x) => a + (strList?.find((s) => String(s.variationId) === String(x.variationId))?.price || 0) * x.quantity, 0);
   const stringUnknown = loose.some((i) => !SP[i.racket.string] && !asItem(i.racket.string));
   useEffect(() => { if (auth.user?.phone && !auth.user?.guest) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
   // Máy chủ tính khuyến mãi tự động (Pancake) + mã giảm giá cho giỏ hiện tại
   const [code, setCode] = useState('');
   const [q, setQ] = useState(null);
+  const added = q?.added || [];
+  const stringFee = (q?.stringFee || 0) + added.reduce((a, x) => a + (strList?.find((s) => String(s.variationId) === String(x.variationId))?.price || 0) * x.quantity, 0);
   const itemsKey = JSON.stringify(cart.items.map((i) => [i.variationId, i.quantity, i.racket?.string]));
   const loadQuote = (c) => api.cartQuote({ code: c || undefined, phone: f.phone, items: cart.items.map((i) => ({ variationId: i.variationId, quantity: i.quantity, racket: i.racket || undefined })) })
     .then((r) => { setQ(r); if (r?.prices) cart.syncPrices(r.prices); }).catch(() => setQ(null));
