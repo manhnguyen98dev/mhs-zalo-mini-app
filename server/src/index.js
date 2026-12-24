@@ -232,6 +232,29 @@ async function pricedProducts(env, ctx) {
   return withProductPromos(priced, rules, rules.some((r) => r.sources.length) ? await orderSourceMatch(env, ctx) : []);
 }
 
+// Vợt chọn căng: thêm dòng cước (sản phẩm Pancake) nếu giỏ chưa có đủ; cước không có trên Pancake thì tính
+// tiền theo cột Giá trị trong sheet (fee). Mua vợt miễn công căng nên chỉ tính tiền cước.
+async function withStrings(env, ctx, items) {
+  const rackets = items.filter((it) => it && it.racket && it.racket.string);
+  if (!rackets.length) return { items, fee: 0, feeLines: [] };
+  const [list, cfg] = await Promise.all([stringProducts(env, ctx).catch(() => []), appConfig(env, ctx).catch(() => ({}))]);
+  const sp = cfg.stringPrices || {};
+  const need = new Map(); let fee = 0; const feeLines = [];
+  for (const it of rackets) {
+    const qty = Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1));
+    const name = String(it.racket.string);
+    const s = list.find((x) => x.name === name && x.variationId);
+    if (s) need.set(String(s.variationId), { s, qty: (need.get(String(s.variationId))?.qty || 0) + qty });
+    else if (sp[name]) { fee += sp[name] * qty; feeLines.push(`Tiền cước ${name} x${qty}: ${(sp[name] * qty).toLocaleString('vi-VN')}đ`); }
+  }
+  const out = [...items];
+  for (const [vid, { s, qty }] of need) {
+    const have = items.filter((it) => String(it.variationId ?? it.variation_id) === vid && !it.racket).reduce((a, it) => a + Math.max(1, parseInt(it.quantity, 10) || 1), 0);
+    if (qty > have) out.push({ variationId: s.variationId, quantity: qty - have, name: `Cước ${s.name} (căng cho vợt)` });
+  }
+  return { items: out, fee, feeLines };
+}
+
 async function stringProducts(env, ctx) {
   const [cfg, all] = await Promise.all([appConfig(env, ctx), pricedProducts(env, ctx)]);
   const chip = (cfg.categoryChips || []).find((c) => plain(c.label) === 'cuoc' && c.cat);
@@ -293,11 +316,12 @@ async function cartDiscounts(env, ctx, items, code, phone) {
     else { note = `Mã ${promo.code} không dùng chung với ${auto.name}, đã chọn khuyến mãi vì giảm nhiều hơn`; promo = null; }
   }
   const discount = Math.min(base.subtotal, (auto?.discount || 0) + (promo?.discount || 0));
-  return { prices: base.prices, subtotal: base.subtotal, auto, promo, promoError, note, hint, discount, total: base.subtotal - discount };
+  return { prices: base.prices, subtotal: base.subtotal, stringFee: base.stringFee, added: base.added, auto, promo, promoError, note, hint, discount, total: base.subtotal - discount };
 }
 
 // Giỏ hàng -> tạm tính + hàm tính phần tiền thuộc các danh mục (cho mã giới hạn danh mục)
-async function cartBase(env, ctx, items) {
+async function cartBase(env, ctx, rawItems) {
+  const { items, fee } = await withStrings(env, ctx, Array.isArray(rawItems) ? rawItems.slice(0, 50) : []);
   const byId = new Map();
   for (const p of await pricedProducts(env, ctx)) for (const v of p.variations) byId.set(String(v.id), { v, cats: p.categories.map((c) => String(c.id)) });
   const lines = (Array.isArray(items) ? items.slice(0, 50) : []).map((it) => {
@@ -312,7 +336,9 @@ async function cartBase(env, ctx, items) {
   }
   return {
     prices,
-    subtotal: lines.reduce((a, l) => a + l.price, 0),
+    subtotal: lines.reduce((a, l) => a + l.price, 0) + fee,
+    stringFee: fee,
+    added: items.slice(Math.min(items.length, rawItems?.length || 0)).map((it) => ({ variationId: it.variationId, quantity: it.quantity, name: it.name })),
     eligible: (cats) => lines.filter((l) => l.cats.some((c) => cats.has(c))).reduce((a, l) => a + l.price, 0),
   };
 }
@@ -403,7 +429,7 @@ function checkCustomer(c = {}) {
 function racketNote(r, prices = {}) {
   if (!r) return '';
   const p = prices[str(r.string, 60)];
-  return `CĂNG VỢT: cước ${str(r.string, 60) || '?'}, ${Number(r.kg).toFixed(1)} kg${p ? ` · tiền cước ${p.toLocaleString('vi-VN')}đ, miễn công căng (chưa gồm trong tổng, thu khi nhận vợt)` : ''}`;
+  return `CĂNG VỢT: cước ${str(r.string, 60) || '?'}, ${Number(r.kg).toFixed(1)} kg${p ? ` · tiền cước ${p.toLocaleString('vi-VN')}đ` : ''}, miễn công căng (tiền cước đã tính trong đơn)`;
 }
 
 function printNote(p) {
@@ -444,8 +470,9 @@ async function createOrder(env, body, ctx, uid = null) {
   // Giá lấy lại ở server, không tin giá app gửi lên
   const priceOf = new Map();
   for (const p of await pricedProducts(env, ctx)) for (const v of p.variations) priceOf.set(String(v.id), v);
-  const items = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
-  if (!items.length) throw Object.assign(new Error('Giỏ hàng trống'), { status: 400 });
+  const raw = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+  if (!raw.length) throw Object.assign(new Error('Giỏ hàng trống'), { status: 400 });
+  const { items, fee: stringFee, feeLines } = await withStrings(env, ctx, raw);
 
   const notes = ['[ĐƠN ZALO MINI APP]'];
   const stringPrices = (await appConfig(env, ctx).catch(() => ({}))).stringPrices || {};
@@ -461,8 +488,9 @@ async function createOrder(env, body, ctx, uid = null) {
     if (!v.promoName && v.basePrice != null && v.price < v.basePrice) item.discount_each_product = v.basePrice - v.price;
     return item;
   });
-  const subtotal = pancakeItems.reduce((a, it) => a + lineTotal(priceOf.get(String(it.variation_id)) || {}, it.quantity), 0);
-  const disc = await cartDiscounts(env, ctx, pancakeItems, body.promo, customer.phone);
+  const subtotal = pancakeItems.reduce((a, it) => a + lineTotal(priceOf.get(String(it.variation_id)) || {}, it.quantity), 0) + stringFee;
+  for (const l of feeLines) notes.push(l);
+  const disc = await cartDiscounts(env, ctx, items, body.promo, customer.phone);
   if (body.promo && disc.promoError) throw Object.assign(new Error(disc.promoError), { status: 400 });
   const { promo, auto } = disc;
   if (auto) notes.push(`Khuyến mãi "${auto.name}": -${auto.discount.toLocaleString('vi-VN')}đ`);
@@ -492,6 +520,7 @@ async function createOrder(env, body, ctx, uid = null) {
   // Khuyến mãi tự động theo đơn của Pancake cũng do Pancake tự áp, chỉ gửi phần giảm của mã
   const sendDiscount = disc.discount - (auto?.discount || 0);
   if (sendDiscount > 0) order.total_discount = sendDiscount;
+  if (stringFee > 0) order.surcharge = stringFee; // tiền cước chưa có sản phẩm trên Pancake
   const source = await orderSourceId(env, ctx);
   let res;
   if (source != null) {
@@ -662,9 +691,11 @@ export default {
         const b = await request.json();
         const priceOf = new Map();
         for (const pr of await pricedProducts(env, ctx)) for (const v of pr.variations) priceOf.set(String(v.id), v);
-        const items = (Array.isArray(b.items) ? b.items.slice(0, 50) : []).map((it) => ({ variationId: it.variationId, quantity: Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1)) }));
-        const disc = await cartDiscounts(env, ctx, items, b.promo, String(b.phone || '').replace(/[\s.]/g, ''));
+        const raw = (Array.isArray(b.items) ? b.items.slice(0, 50) : []).map((it) => ({ variationId: it.variationId, quantity: Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1)), racket: it.racket || null }));
+        const disc = await cartDiscounts(env, ctx, raw, b.promo, String(b.phone || '').replace(/[\s.]/g, ''));
+        const { items, fee } = await withStrings(env, ctx, raw);
         const item = items.map((it) => ({ id: it.variationId, amount: lineTotal(priceOf.get(String(it.variationId)) || {}, it.quantity) }));
+        if (fee) item.push({ id: 'cuoc', amount: fee });
         res = json({ checkout: await codCheckout(env, { amount: disc.total, desc: 'Đơn hàng Mạnh Hoàng Sport', item, extra: { src: 'cart' } }) }, 200, { 'cache-control': 'no-store' });
       } else if (request.method === 'POST' && p === '/api/orders') {
         res = json(await createOrder(env, await request.json(), ctx, await sessionUser(env, request)));
