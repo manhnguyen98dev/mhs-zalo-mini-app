@@ -333,6 +333,10 @@ export async function appConfig(env, ctx) {
   if (chips.length) cfg.categoryChips = chips;
   const strings = by('Cước').map((r) => r[1]);
   if (strings.length) cfg.strings = strings;
+  // Giá cước + công căng (cột Giá trị, đ). Để trống = app ghi "shop báo giá"
+  const sp = {};
+  for (const r of by('Cước')) { const v = num(r[2]); if (v) sp[r[1]] = v; }
+  cfg.stringPrices = sp;
   const kg = by('Mức căng').map((r) => Math.round(parseFloat(r[1].replace(',', '.')) * 10)).filter((n) => n >= 80 && n <= 140);
   if (kg.length) cfg.kgPresets = kg;
   const tpls = by('Mẫu in').map((r, i) => {
@@ -377,9 +381,10 @@ function checkCustomer(c = {}) {
   return { name, phone, address: str(c.address, 300) };
 }
 
-function racketNote(r) {
+function racketNote(r, prices = {}) {
   if (!r) return '';
-  return `CĂNG VỢT: cước ${str(r.string, 60) || '?'}, ${Number(r.kg).toFixed(1)} kg`;
+  const p = prices[str(r.string, 60)];
+  return `CĂNG VỢT: cước ${str(r.string, 60) || '?'}, ${Number(r.kg).toFixed(1)} kg${p ? ` · phí căng ${p.toLocaleString('vi-VN')}đ (chưa gồm trong tổng, thu khi nhận vợt)` : ''}`;
 }
 
 function printNote(p) {
@@ -424,9 +429,10 @@ async function createOrder(env, body, ctx, uid = null) {
   if (!items.length) throw Object.assign(new Error('Giỏ hàng trống'), { status: 400 });
 
   const notes = ['[ĐƠN ZALO MINI APP]'];
+  const stringPrices = (await appConfig(env, ctx).catch(() => ({}))).stringPrices || {};
   const pancakeItems = items.map((it) => {
     const qty = Math.max(1, Math.min(999, parseInt(it.quantity, 10) || 1));
-    const extra = [racketNote(it.racket), printNote(it.print)].filter(Boolean).join('\n');
+    const extra = [racketNote(it.racket, stringPrices), printNote(it.print)].filter(Boolean).join('\n');
     if (extra) notes.push(`- ${str(it.name, 120)} x${qty}\n${extra}`);
     const v = priceOf.get(String(it.variationId));
     if (!v) throw Object.assign(new Error('Có sản phẩm không còn bán, vui lòng tải lại giỏ hàng'), { status: 400 });

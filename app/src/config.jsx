@@ -15,6 +15,7 @@ export const DEFAULTS = {
   sports: SPORTS,
   categoryChips: CATEGORY_CHIPS,
   strings: STRINGS,
+  stringPrices: {},
   kgPresets: [96, 100, 104, 108, 112],
   printTemplates: [
     { id: 1, label: 'Mẫu 1', desc: 'Logo ngực · Tên · Số áo · Tên CLB', number: true, club: true },

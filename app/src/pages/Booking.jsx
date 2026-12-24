@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
-import { api } from '../api.js';
+import { api, money } from '../api.js';
 import { useConfig } from '../config.jsx';
 import KgPicker from '../components/KgPicker.jsx';
 import { useAuth } from '../auth.jsx';
@@ -9,7 +9,7 @@ const today = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10)
 
 export default function Booking() {
   const nav = useNavigate();
-  const { strings: STRINGS, pickupTimes: TIMES } = useConfig();
+  const { strings: STRINGS, stringPrices: SP = {}, pickupTimes: TIMES } = useConfig();
   const { openSnackbar } = useSnackbar();
   const [svc, setSvc] = useState('racket');
   const [strPick, setStr] = useState('');
@@ -64,7 +64,8 @@ export default function Booking() {
         {svc === 'racket' ? (
           <div className="box">
             <h2 className="h3">Thông tin căng vợt</h2>
-            <label className="lbl">Loại cước<select className="in" value={str} onChange={(e) => setStr(e.target.value)}>{STRINGS.map((s) => <option key={s}>{s}</option>)}<option>Mang cước theo</option></select></label>
+            <label className="lbl">Loại cước<select className="in" value={str} onChange={(e) => setStr(e.target.value)}>{STRINGS.map((s) => <option key={s} value={s}>{SP[s] ? `${s} · ${money(SP[s])}` : s}</option>)}<option>Mang cước theo</option></select></label>
+            {SP[str] ? <span className="note">Cước + công căng {str}: <b>{money(SP[str] * count)}</b>{count > 1 ? ` (${count} vợt)` : ''}, thanh toán khi nhận vợt.</span> : <span className="note">Shop báo giá căng qua Zalo khi xác nhận lịch.</span>}
             <KgPicker value={kg} onChange={setKg} />
             <label className="lbl">Số vợt cần căng<input className="in" type="number" min="1" value={count} onChange={(e) => setCount(Math.max(1, parseInt(e.target.value, 10) || 1))} /></label>
           </div>
