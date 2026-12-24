@@ -3,13 +3,17 @@ import { Page, Header, useNavigate, useSnackbar } from 'zmp-ui';
 import { api, money } from '../api.js';
 import { useConfig } from '../config.jsx';
 import KgPicker from '../components/KgPicker.jsx';
+import { useStrings } from '../strings.js';
 import { useAuth } from '../auth.jsx';
 
 const today = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 
 export default function Booking() {
   const nav = useNavigate();
-  const { strings: STRINGS, stringPrices: SP = {}, pickupTimes: TIMES } = useConfig();
+  const { strings: SHEET_STRINGS, stringPrices: SHEET_SP = {}, pickupTimes: TIMES } = useConfig();
+  const strList = useStrings();
+  const STRINGS = strList?.length ? strList.map((s) => s.name) : SHEET_STRINGS;
+  const SP = Object.fromEntries(STRINGS.map((n) => [n, strList?.find((s) => s.name === n)?.price ?? SHEET_SP[n]]).filter(([, v]) => v));
   const { openSnackbar } = useSnackbar();
   const [svc, setSvc] = useState('racket');
   const [strPick, setStr] = useState('');

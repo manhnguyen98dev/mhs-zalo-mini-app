@@ -232,6 +232,25 @@ async function pricedProducts(env, ctx) {
   return withProductPromos(priced, rules, rules.some((r) => r.sources.length) ? await orderSourceMatch(env, ctx) : []);
 }
 
+async function stringProducts(env, ctx) {
+  const [cfg, all] = await Promise.all([appConfig(env, ctx), pricedProducts(env, ctx)]);
+  const chip = (cfg.categoryChips || []).find((c) => plain(c.label) === 'cuoc' && c.cat);
+  const cats = chip ? ids(chip.cat) : new Set();
+  const pool = all.filter((x) => (!cats.size || x.categories.some((c) => cats.has(String(c.id)))) && x.variations.some((v) => v.price != null));
+  const key = (x) => plain(x).replace(/[^a-z0-9]/g, '');
+  const item = (name, x) => {
+    const v = [...x.variations].filter((y) => y.price != null).sort((a, b) => a.price - b.price)[0];
+    return { name, productId: x.id, variationId: v.id, price: v.price, listPrice: v.listPrice ?? null, promoName: v.promoName || x.promoName || null, image: x.image || null };
+  };
+  const names = cfg.strings || [];
+  if (!names.length) return pool.map((x) => item(x.name, x));
+  return names.map((n) => {
+    const k = key(n);
+    const hit = pool.filter((x) => key(x.name).includes(k)).sort((a, b) => a.name.length - b.name.length)[0];
+    return hit ? item(n, hit) : { name: n };
+  });
+}
+
 // ---- Cài đặt app từ Google Sheet (tab "Cài đặt app" xuất bản dạng CSV) ----
 // Cột: Mục | Tên | Giá trị | Tuỳ chọn | Ghi chú. Mục nào trống hoặc lỗi thì app dùng giá trị mặc định trong code.
 async function configRows(env, ctx) {
@@ -592,6 +611,10 @@ export default {
         res = json(r);
       } else if (request.method === 'GET' && p === '/api/config') {
         res = json(await appConfig(env, ctx), 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
+      } else if (request.method === 'GET' && p === '/api/strings') {
+        // Cước để chọn khi căng vợt: sản phẩm cước trên Pancake (danh mục "Cước" trong Cài đặt app),
+        // theo thứ tự các dòng "Cước" trong sheet; cước không có trên Pancake thì không kèm giá
+        res = json(await stringProducts(env, ctx), 200, { 'cache-control': `public, max-age=${env.CACHE_SECONDS || 300}` });
       } else if (request.method === 'GET' && p === '/api/products') {
         const all = await pricedProducts(env, ctx);
         const cats = ids(url.searchParams.get('category')); // có thể nhiều id, cách nhau dấu phẩy

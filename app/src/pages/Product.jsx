@@ -4,6 +4,7 @@ import { api, money } from '../api.js';
 import { useConfig } from '../config.jsx';
 import { useCart } from '../cart.jsx';
 import KgPicker from '../components/KgPicker.jsx';
+import { useStrings } from '../strings.js';
 
 const isSize = (n) => /size|cỡ|kích/i.test(n);
 const attrsText = (v) => v.attrs.map((a) => a.value).join(' · ');
@@ -11,7 +12,12 @@ const attrsText = (v) => v.attrs.map((a) => a.value).join(' · ');
 
 export default function Product() {
   const { id } = useParams();
-  const { strings: STRINGS, stringPrices: SP = {}, printTemplates: PRINT_TEMPLATES, freePrintMin: FREE_PRINT_MIN } = useConfig();
+  const { strings: SHEET_STRINGS, stringPrices: SP = {}, printTemplates: PRINT_TEMPLATES, freePrintMin: FREE_PRINT_MIN } = useConfig();
+  // Cước là sản phẩm Pancake: chọn cước thì giỏ có thêm 1 dòng cước (mua vợt miễn công căng)
+  const strList = useStrings();
+  const STRINGS = strList?.length ? strList.map((s) => s.name) : SHEET_STRINGS;
+  const strItem = (n) => strList?.find((s) => s.name === n && s.variationId) || null;
+  const strPrice = (n) => strItem(n)?.price ?? SP[n] ?? null;
   const nav = useNavigate();
   const cart = useCart();
   const { openSnackbar } = useSnackbar();
@@ -66,6 +72,8 @@ export default function Product() {
       const v = chosen || p.variations[0];
       cart.add({ variationId: v.id, productId: p.id, name: p.name, attrsText: attrsText(v), price: v.price, image: p.image, quantity: qty,
         racket: p.kind === 'racket' && strung ? { string: str, kg: kg / 10 } : null });
+      const si = p.kind === 'racket' && strung ? strItem(str) : null;
+      if (si) cart.add({ variationId: si.variationId, productId: si.productId, name: `Cước ${si.name}`, attrsText: 'căng cho vợt, miễn công căng', price: si.price, listPrice: si.listPrice, promoName: si.promoName, image: si.image, quantity: qty });
     }
     if (goCart) nav('/cart'); else openSnackbar({ text: 'Đã thêm vào giỏ', type: 'success' });
   }
@@ -149,10 +157,12 @@ export default function Product() {
             </button>
           ))}
           {strung && <>
-            <label className="lbl">Loại cước<select className="in" value={str} onChange={(e) => setStr(e.target.value)}>{STRINGS.map((s) => <option key={s} value={s}>{SP[s] ? `${s} · ${money(SP[s])}` : s}</option>)}</select></label>
+            <label className="lbl">Loại cước<select className="in" value={str} onChange={(e) => setStr(e.target.value)}>{STRINGS.map((s) => <option key={s} value={s}>{strPrice(s) ? `${s} · ${money(strPrice(s))}` : s}</option>)}</select></label>
             <KgPicker value={kg} onChange={setKg} />
-            <span className="note warn" style={{ background: '#FFF3D1', color: '#7A5600', fontWeight: 500 }}>{SP[str]
-              ? <>Tiền cước <b>{str}: {money(SP[str])}</b> (miễn phí công căng khi mua vợt), chưa gồm trong giá vợt, thanh toán khi nhận vợt.</>
+            <span className="note warn" style={{ background: '#FFF3D1', color: '#7A5600', fontWeight: 500 }}>{strItem(str)
+              ? <>Cước <b>{str}: {money(strItem(str).price)}</b> được thêm vào giỏ cùng vợt. Miễn phí công căng.</>
+              : strPrice(str)
+              ? <>Tiền cước <b>{str}: {money(strPrice(str))}</b> (miễn phí công căng khi mua vợt), chưa gồm trong giá vợt, thanh toán khi nhận vợt.</>
               : <>⚠️ Miễn phí công căng, nhưng <b>tiền cước tính riêng</b>, chưa cộng vào giá vợt. Shop báo giá cước qua Zalo khi xác nhận đơn.</>}</span>
           </>}
         </div>

@@ -5,6 +5,7 @@ import { api, money } from '../api.js';
 import { useCart } from '../cart.jsx';
 import { useAuth } from '../auth.jsx';
 import { useConfig } from '../config.jsx';
+import { useStrings } from '../strings.js';
 import PromoBox from '../components/PromoBox.jsx';
 
 export default function Cart() {
@@ -22,8 +23,12 @@ export default function Cart() {
   const auth = useAuth();
   const { stringPrices: SP = {} } = useConfig();
   // Tiền cước (giá trong sheet; mua vợt được miễn công căng), thu khi nhận vợt, không cộng vào tổng tiền hàng
-  const stringFee = cart.items.reduce((a, i) => a + (i.racket && SP[i.racket.string] ? SP[i.racket.string] * i.quantity : 0), 0);
-  const stringUnknown = cart.items.some((i) => i.racket && !SP[i.racket.string]);
+  // Cước có sản phẩm Pancake đã nằm trong giỏ như 1 sản phẩm; chỉ cước chưa có trên Pancake mới tính riêng ở đây
+  const strList = useStrings();
+  const asItem = (n) => !!strList?.find((x) => x.name === n && x.variationId);
+  const loose = cart.items.filter((i) => i.racket && !asItem(i.racket.string));
+  const stringFee = loose.reduce((a, i) => a + (SP[i.racket.string] ? SP[i.racket.string] * i.quantity : 0), 0);
+  const stringUnknown = loose.some((i) => !SP[i.racket.string]);
   useEffect(() => { if (auth.user?.phone && !auth.user?.guest) api.myPoints().then(setPts).catch(() => setPts(null)); }, [auth.user?.phone]);
   // Máy chủ tính khuyến mãi tự động (Pancake) + mã giảm giá cho giỏ hiện tại
   const [code, setCode] = useState('');
@@ -94,7 +99,7 @@ export default function Cart() {
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ fontSize: 14, fontWeight: 500, cursor: 'pointer' }} onClick={() => i.productId && nav(`/product/${i.productId}`)}>{i.name}</span>
                 {i.attrsText && <span className="muted">{i.attrsText}</span>}
-                {i.racket && <span className="muted">Căng {i.racket.string}, {i.racket.kg.toFixed(1)} kg · <span style={{ color: '#7A5600' }}>{SP[i.racket.string] ? `tiền cước ${money(SP[i.racket.string])}/vợt` : 'tiền cước tính riêng'}</span></span>}
+                {i.racket && <span className="muted">Căng {i.racket.string}, {i.racket.kg.toFixed(1)} kg · <span style={{ color: '#7A5600' }}>{asItem(i.racket.string) ? 'miễn công căng' : SP[i.racket.string] ? `tiền cước ${money(SP[i.racket.string])}/vợt` : 'tiền cước tính riêng'}</span></span>}
                 {i.print && <span className="muted">In áo: {i.print.template}</span>}
                 {i.promoName && <span style={{ fontSize: 12, color: 'var(--red)' }}>🎁 {i.promoName}</span>}
                 <div className="between">
@@ -150,7 +155,7 @@ export default function Cart() {
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Tạm tính</span><span>{money(sub)}</span></div>
           {q?.auto && <div className="between" style={{ fontSize: 14, gap: 8 }}><span className="muted" style={{ fontSize: 14 }}>🎁 {q.auto.name}</span><span style={{ color: 'var(--red)', whiteSpace: 'nowrap' }}>−{money(q.auto.discount)}</span></div>}
           {promo && <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Mã {promo.code}</span><span style={{ color: 'var(--red)' }}>−{money(promo.discount)}</span></div>}
-          {cart.items.some((i) => i.racket) && <div className="between" style={{ fontSize: 14, gap: 8 }}><span className="muted" style={{ fontSize: 14 }}>Tiền cước căng vợt<br /><span style={{ fontSize: 12 }}>miễn phí công căng · trả khi nhận vợt</span></span><span style={{ whiteSpace: 'nowrap' }}>{stringFee ? `${money(stringFee)}${stringUnknown ? ' + …' : ''}` : 'Shop báo khi xác nhận'}</span></div>}
+          {loose.length > 0 && <div className="between" style={{ fontSize: 14, gap: 8 }}><span className="muted" style={{ fontSize: 14 }}>Tiền cước căng vợt<br /><span style={{ fontSize: 12 }}>miễn phí công căng · trả khi nhận vợt</span></span><span style={{ whiteSpace: 'nowrap' }}>{stringFee ? `${money(stringFee)}${stringUnknown ? ' + …' : ''}` : 'Shop báo khi xác nhận'}</span></div>}
           <div className="between" style={{ fontSize: 14 }}><span className="muted" style={{ fontSize: 14 }}>Phí giao hàng</span><span>{delivery === 'ship' ? 'Shop báo khi xác nhận' : 'Miễn phí'}</span></div>
           <span className="muted" style={{ fontSize: 12 }}>Bấm Đặt hàng là bạn đồng ý với <span style={{ color: 'var(--red)', textDecoration: 'underline' }} onClick={() => nav('/policy')}>Chính sách & Điều khoản</span> của shop.</span>
         </div>
