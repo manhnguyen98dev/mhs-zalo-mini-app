@@ -65,7 +65,7 @@ export default function Booking() {
           <div className="box">
             <h2 className="h3">Thông tin căng vợt</h2>
             <label className="lbl">Loại cước<select className="in" value={str} onChange={(e) => setStr(e.target.value)}>{STRINGS.map((s) => <option key={s} value={s}>{SP[s] ? `${s} · ${money(SP[s])}` : s}</option>)}<option>Mang cước theo</option></select></label>
-            {SP[str] ? <span className="note">Cước + công căng {str}: <b>{money(SP[str] * count)}</b>{count > 1 ? ` (${count} vợt)` : ''}, thanh toán khi nhận vợt.</span> : <span className="note">Shop báo giá căng qua Zalo khi xác nhận lịch.</span>}
+            {SP[str] ? <span className="note">Tiền cước {str}: <b>{money(SP[str] * count)}</b>{count > 1 ? ` (${count} vợt)` : ''}. Công căng shop báo khi xác nhận lịch.</span> : <span className="note">Shop báo giá căng qua Zalo khi xác nhận lịch.</span>}
             <KgPicker value={kg} onChange={setKg} />
             <label className="lbl">Số vợt cần căng<input className="in" type="number" min="1" value={count} onChange={(e) => setCount(Math.max(1, parseInt(e.target.value, 10) || 1))} /></label>
           </div>

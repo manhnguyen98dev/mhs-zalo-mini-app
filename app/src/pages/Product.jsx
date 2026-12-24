@@ -143,7 +143,7 @@ export default function Product() {
       {p.kind === 'racket' && (
         <div className="sec">
           <h2 className="h3">Căng vợt</h2>
-          {[[false, 'Không căng', 'Nhận vợt khung, tự căng sau'], [true, 'Căng luôn tại shop (tính phí riêng)', 'Tiền cước + công căng chưa gồm trong giá vợt']].map(([v, l, s]) => (
+          {[[false, 'Không căng', 'Nhận vợt khung, tự căng sau'], [true, 'Căng luôn tại shop', 'Miễn phí công căng, chỉ tính tiền cước']].map(([v, l, s]) => (
             <button key={l} className={`radio ${strung === v ? 'on' : ''}`} onClick={() => setStrung(v)}>
               <span className="dot" /><span style={{ display: 'flex', flexDirection: 'column' }}><b>{l}</b><span className="muted">{s}</span></span>
             </button>
@@ -152,8 +152,8 @@ export default function Product() {
             <label className="lbl">Loại cước<select className="in" value={str} onChange={(e) => setStr(e.target.value)}>{STRINGS.map((s) => <option key={s} value={s}>{SP[s] ? `${s} · ${money(SP[s])}` : s}</option>)}</select></label>
             <KgPicker value={kg} onChange={setKg} />
             <span className="note warn" style={{ background: '#FFF3D1', color: '#7A5600', fontWeight: 500 }}>{SP[str]
-              ? <>Cước + công căng <b>{str}: {money(SP[str])}</b>, chưa gồm trong giá vợt, thanh toán khi nhận vợt.</>
-              : <>⚠️ Cước và công căng <b>không miễn phí</b>, chưa cộng vào giá vợt. Shop báo giá qua Zalo khi xác nhận đơn.</>}</span>
+              ? <>Tiền cước <b>{str}: {money(SP[str])}</b> (miễn phí công căng khi mua vợt), chưa gồm trong giá vợt, thanh toán khi nhận vợt.</>
+              : <>⚠️ Miễn phí công căng, nhưng <b>tiền cước tính riêng</b>, chưa cộng vào giá vợt. Shop báo giá cước qua Zalo khi xác nhận đơn.</>}</span>
           </>}
         </div>
       )}

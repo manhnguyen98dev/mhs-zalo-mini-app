@@ -333,7 +333,7 @@ export async function appConfig(env, ctx) {
   if (chips.length) cfg.categoryChips = chips;
   const strings = by('Cước').map((r) => r[1]);
   if (strings.length) cfg.strings = strings;
-  // Giá cước + công căng (cột Giá trị, đ). Để trống = app ghi "shop báo giá"
+  // Giá cước 1 vợt (cột Giá trị, đ; mua vợt miễn công căng). Để trống = app ghi "shop báo giá"
   const sp = {};
   for (const r of by('Cước')) { const v = num(r[2]); if (v) sp[r[1]] = v; }
   cfg.stringPrices = sp;
@@ -384,7 +384,7 @@ function checkCustomer(c = {}) {
 function racketNote(r, prices = {}) {
   if (!r) return '';
   const p = prices[str(r.string, 60)];
-  return `CĂNG VỢT: cước ${str(r.string, 60) || '?'}, ${Number(r.kg).toFixed(1)} kg${p ? ` · phí căng ${p.toLocaleString('vi-VN')}đ (chưa gồm trong tổng, thu khi nhận vợt)` : ''}`;
+  return `CĂNG VỢT: cước ${str(r.string, 60) || '?'}, ${Number(r.kg).toFixed(1)} kg${p ? ` · tiền cước ${p.toLocaleString('vi-VN')}đ, miễn công căng (chưa gồm trong tổng, thu khi nhận vợt)` : ''}`;
 }
 
 function printNote(p) {
